@@ -5,12 +5,20 @@
   "license": "MIT",
   "sideEffects": false,
   "exports": {
+    "./dapp-connector/collateral": "./src/dapp-connector/collateral.ts",
     ".": "./src/index.ts",
     "./air-gapped/ur-transport": "./src/air-gapped/ur-transport/index.ts",
     "./air-gapped/keystone": "./src/air-gapped/keystone/index.ts",
     "./air-gapped/seed-signer": "./src/air-gapped/seed-signer/index.ts",
     "./air-gapped/bitcoin": "./src/air-gapped/bitcoin/index.ts",
-    "./dapp-connector/signing": "./src/dapp-connector/signing/index.ts"
+    "./dapp-connector/signing": "./src/dapp-connector/signing/index.ts",
+    "./dapp-connector/sign-data": "./src/dapp-connector/sign-data.ts",
+    "./dapp-connector/network-binding": "./src/dapp-connector/network-binding.ts",
+    "./dapp-connector/pending": "./src/dapp-connector/pending.ts",
+    "./dapp-connector/review": "./src/dapp-connector/review.ts",
+    "./dapp-connector/utxo-selection": "./src/dapp-connector/utxo-selection.ts",
+    "./dapp-connector/routing": "./src/dapp-connector/routing.ts",
+    "./dapp-connector/extensions": "./src/dapp-connector/extensions.ts"
   },
   "main": "src/index.ts",
   "files": [
