@@ -740,19 +740,32 @@ export type AccountUnspendableUtxoMap = Record<AccountId, Cardano.Utxo[]>;
 
 /**
  * What an accepted transaction spends and pays if it lands, which the
- * in-flight views apply: the body's inputs, outputs and withdrawals, or, for a
- * transaction flagged `isValid` false, its collateral inputs and its
+ * in-flight views apply: the inputs, outputs, withdrawals and direct deposits
+ * of the top-level transaction and of every subtransaction it carries, or,
+ * for a transaction flagged `isValid` false, its collateral inputs and its
  * collateral return. Read from the transaction alone with no ownership
  * resolution; each view intersects them with an account's own UTxOs and
  * addresses when it reads them.
  */
 export type CardanoInFlightEffects = {
-  /** Every input the transaction spends, own or not. */
+  /** Every input the transaction spends at any level, own or not. */
   consumedInputs: Cardano.TxIn[];
-  /** Every output the transaction pays, as UTxOs under its transaction id, own or not. */
+  /**
+   * Every output the transaction pays, own or not, as UTxOs under the id of
+   * the level that pays them: the transaction id for the top level, the
+   * subtransaction id for a subtransaction.
+   */
   producedOutputs: Cardano.Utxo[];
-  /** Every reward withdrawal the transaction makes, own or not; absent when it makes none. */
+  /**
+   * Every reward withdrawal the transaction makes at any level, own or not;
+   * absent when it makes none.
+   */
   withdrawals?: Cardano.Withdrawal[];
+  /**
+   * Every direct deposit into a reward account the transaction makes at any
+   * level, own or not; absent when it makes none.
+   */
+  directDeposits?: Cardano.Withdrawal[];
 };
 
 export type CardanoBlockchainSpecificTxData = {

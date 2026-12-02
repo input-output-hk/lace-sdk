@@ -26,22 +26,29 @@ const intervalFor = (
   interval: { inclusiveLowerBound: 1n },
 });
 
-/** Where a transaction body can name a reward account in a balance interval. */
+/**
+ * Where a transaction body can name a reward account in a balance interval,
+ * and whether a review can show the transaction. The subtransaction spends an
+ * input no wallet can resolve, so its review is refused whatever it requires.
+ */
 const BALANCE_INTERVAL_FIELDS: [
   string,
   (rewardAccount: Cardano.RewardAccount) => Partial<Cardano.TxBody>,
+  boolean,
 ][] = [
   [
     'account balance intervals (key 26)',
     rewardAccount => ({
       accountBalanceIntervals: [intervalFor(rewardAccount)],
     }),
+    true,
   ],
   [
     'starting account balance intervals (key 27)',
     rewardAccount => ({
       startingAccountBalanceIntervals: [intervalFor(rewardAccount)],
     }),
+    true,
   ],
   [
     "a sub transaction's account balance intervals (key 26)",
@@ -57,6 +64,7 @@ const BALANCE_INTERVAL_FIELDS: [
         },
       ],
     }),
+    false,
   ],
 ];
 
@@ -79,12 +87,12 @@ const txCborWith = (fields: Partial<Cardano.TxBody>): string =>
   }).toCbor();
 
 const balanceIntervalCases = BALANCE_INTERVAL_FIELDS.flatMap(
-  ([field, fields]) =>
+  ([field, fields, reviewSupported]) =>
     [Cardano.NetworkId.Mainnet, Cardano.NetworkId.Testnet].map(networkId => ({
       name: `${field}, reward network ${networkId}`,
       txCbor: txCborWith(fields(rewardAccountOn(networkId))),
       walletNetworkId: Cardano.NetworkId.Testnet,
-      reviewSupported: false,
+      reviewSupported,
       refusal:
         networkId === Cardano.NetworkId.Mainnet
           ? ('states-other-network' as const)

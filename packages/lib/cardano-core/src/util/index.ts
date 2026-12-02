@@ -5,6 +5,7 @@ export * from './txInspector';
 export * from './batchOutputs';
 export * from './dijkstraBatchUtil';
 export * from './dijkstraReviewUtil';
+export * from './transactionReview';
 export * from './tokenTransferInspector';
 export * from './transactionSummaryInspector';
 export * from './utxo';

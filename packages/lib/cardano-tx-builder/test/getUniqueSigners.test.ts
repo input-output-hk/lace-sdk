@@ -490,6 +490,35 @@ describe('getUniqueSignerKeyHashes', () => {
         ]),
       ]).toEqual([nativeKeyHash]);
     });
+
+    it('counts the script an output among the resolved ones carries, when the body needs it', () => {
+      const referenced = txIn('ref', 0);
+      const [referencedIn, referencedOut] = utxo(
+        referenced,
+        basePaymentKeyStakeScript,
+      );
+      const resolved: Cardano.Utxo[] = [
+        utxo(scriptInput, scriptAddress(script)),
+        [referencedIn, { ...referencedOut, scriptReference: script }],
+        [
+          { ...referencedIn, index: 1 },
+          { ...referencedOut, scriptReference: otherScript },
+        ],
+      ];
+
+      expect([
+        ...getUniqueSignerKeyHashes(txSpending([scriptInput], []), resolved),
+      ]).toEqual([nativeKeyHash]);
+      expect([
+        ...getUniqueSubTransactionSignerKeyHashes(
+          {
+            body: { inputs: [scriptInput], outputs: [] },
+            witness: { signatures: new Map() },
+          } as unknown as Cardano.SubTransaction,
+          resolved,
+        ),
+      ]).toEqual([nativeKeyHash]);
+    });
   });
 
   it('handles undefined/empty fields gracefully (no throws)', () => {

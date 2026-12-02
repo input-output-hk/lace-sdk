@@ -727,4 +727,186 @@ describe('inspectCardanoTxEffects', () => {
       expect(effects.ownCollateral.assetsAtRisk.get(ASSET_A)).toBe(5n);
     });
   });
+  describe('a transaction that carries subtransactions', () => {
+    const subTransactionIdOf = (subTransaction: Cardano.SubTransaction) =>
+      Serialization.SubTransaction.fromCore(subTransaction).getId();
+
+    const stakeRegistration: Cardano.Certificate = {
+      __typename: Cardano.CertificateType.StakeRegistration,
+      stakeCredential: {
+        hash: 'a'.repeat(56) as Cardano.Credential['hash'],
+        type: Cardano.CredentialType.KeyHash,
+      },
+    };
+    const datum: Cardano.PlutusData = 7n;
+    const serializedDatum = Serialization.PlutusData.fromCore(datum);
+
+    /** Spends an own UTxO, pays an own output and a script. */
+    const paying: Cardano.SubTransaction = {
+      body: {
+        certificates: [stakeRegistration],
+        directDeposits: [{ quantity: 500_000n, stakeAddress: REWARD_ACCOUNT }],
+        inputs: [{ index: 0, txId: PREV_TX_ID }],
+        mint: new Map([[ASSET_A, 3n]]),
+        outputs: [
+          {
+            address: OWN_ADDRESS,
+            value: { assets: new Map([[ASSET_A, 3n]]), coins: 6_000_000n },
+          },
+          {
+            address: SCRIPT_ADDRESS,
+            datumHash: serializedDatum.hash(),
+            value: { coins: 3_000_000n },
+          },
+        ],
+        withdrawals: [{ quantity: 1_000_000n, stakeAddress: REWARD_ACCOUNT }],
+      },
+      witness: { datums: [datum], signatures: new Map() },
+    };
+    /** Spends another own UTxO and a foreign input, pays a foreign address. */
+    const spending: Cardano.SubTransaction = {
+      body: {
+        inputs: [
+          { index: 1, txId: PREV_TX_ID },
+          { index: 4, txId: FOREIGN_TX_ID },
+        ],
+        mint: new Map([[ASSET_A, -1n]]),
+        outputs: [
+          {
+            address: FOREIGN_ADDRESS,
+            value: { assets: new Map([[ASSET_A, 2n]]), coins: 4_000_000n },
+          },
+        ],
+        validityInterval: { invalidHereafter: Cardano.Slot(500) },
+        withdrawals: [{ quantity: 2_000_000n, stakeAddress: REWARD_ACCOUNT }],
+      },
+      witness: { signatures: new Map() },
+    };
+    const ownUtxo = utxo({
+      address: OWN_ADDRESS,
+      index: 0,
+      txId: PREV_TX_ID,
+      value: { coins: 10_000_000n },
+    });
+    const secondOwnUtxo = utxo({
+      address: OWN_ADDRESS,
+      index: 1,
+      txId: PREV_TX_ID,
+      value: { assets: new Map([[ASSET_A, 3n]]), coins: 5_000_000n },
+    });
+
+    const inspectBatch = (
+      topLevelValidity: Cardano.TxBody['validityInterval'] = {
+        invalidHereafter: Cardano.Slot(777),
+      },
+    ) =>
+      inspect(
+        {
+          certificates: [stakeRegistration],
+          directDeposits: [
+            { quantity: 250_000n, stakeAddress: REWARD_ACCOUNT },
+          ],
+          fee: 300_000n,
+          inputs: [{ index: 2, txId: FOREIGN_TX_ID }],
+          mint: new Map([[ASSET_B, 5n]]),
+          outputs: [{ address: OWN_ADDRESS, value: { coins: 1_500_000n } }],
+          subTransactions: [paying, spending],
+          validityInterval: topLevelValidity,
+          withdrawals: [{ quantity: 4_000_000n, stakeAddress: REWARD_ACCOUNT }],
+        },
+        [ownUtxo, secondOwnUtxo],
+      );
+
+    it('reports the inputs of every level, the top level first', () => {
+      expect(inspectBatch().consumedInputs).toEqual([
+        { index: 2, txId: FOREIGN_TX_ID },
+        { index: 0, txId: PREV_TX_ID },
+        { index: 1, txId: PREV_TX_ID },
+        { index: 4, txId: FOREIGN_TX_ID },
+      ]);
+    });
+
+    it('reports the outputs of every level under the id of the level that pays them', () => {
+      const effects = inspectBatch();
+
+      expect(effects.producedOutputs.map(([input]) => input)).toEqual([
+        { index: 0, txId: effects.txId },
+        { index: 0, txId: subTransactionIdOf(paying) },
+        { index: 1, txId: subTransactionIdOf(paying) },
+        { index: 0, txId: subTransactionIdOf(spending) },
+      ]);
+      expect(effects.outputs.map(({ coin, isOwn }) => [coin, isOwn])).toEqual([
+        [1_500_000n, true],
+        [6_000_000n, true],
+        [3_000_000n, false],
+        [4_000_000n, false],
+      ]);
+    });
+
+    it("resolves a subtransaction output's datum hash against that subtransaction's witness set", () => {
+      expect(inspectBatch().outputs[2].datumCborHex).toBe(
+        serializedDatum.toCbor().toString(),
+      );
+    });
+
+    it('resolves the inputs of every level against the own UTxOs and nets the batch', () => {
+      const effects = inspectBatch();
+
+      expect(effects.ownInputs).toEqual([ownUtxo, secondOwnUtxo]);
+      expect(effects.unresolvedInputs).toEqual([
+        { index: 2, txId: FOREIGN_TX_ID },
+        { index: 4, txId: FOREIGN_TX_ID },
+      ]);
+      expect(effects.netByTokenId.get(TokenId('lovelace'))).toBe(
+        1_500_000n + 6_000_000n - 10_000_000n - 5_000_000n,
+      );
+      expect(effects.netByTokenId.has(TokenId(ASSET_A))).toBe(false);
+    });
+
+    it('reports the withdrawals and direct deposits of every level', () => {
+      const effects = inspectBatch();
+
+      expect(effects.withdrawals.map(({ quantity }) => quantity)).toEqual([
+        4_000_000n,
+        1_000_000n,
+        2_000_000n,
+      ]);
+      expect(effects.withdrawalTotal).toBe(7_000_000n);
+      expect(effects.directDeposits).toEqual([
+        { quantity: 250_000n, stakeAddress: REWARD_ACCOUNT },
+        { quantity: 500_000n, stakeAddress: REWARD_ACCOUNT },
+      ]);
+    });
+
+    it('counts certificates and sums the mint across levels', () => {
+      const effects = inspectBatch();
+
+      expect(effects.certificateCount).toBe(2);
+      expect([...effects.mint]).toEqual(
+        expect.arrayContaining([
+          [ASSET_B, 5n],
+          [ASSET_A, 2n],
+        ]),
+      );
+      expect(effects.mint.size).toBe(2);
+    });
+
+    it('keeps the fee of the top level', () => {
+      expect(inspectBatch().fee).toBe(300_000n);
+    });
+
+    it('reports the earliest validity bound any level sets', () => {
+      expect(inspectBatch().ttl).toBe(500);
+      expect(inspectBatch({ invalidHereafter: Cardano.Slot(400) }).ttl).toBe(
+        400,
+      );
+      expect(inspectBatch({}).ttl).toBe(500);
+    });
+  });
+
+  it('reports no direct deposits when the body carries none', () => {
+    expect(
+      inspect({ fee: 0n, inputs: [], outputs: [] }, []).directDeposits,
+    ).toEqual([]);
+  });
 });

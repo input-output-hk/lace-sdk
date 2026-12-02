@@ -12,4 +12,5 @@ export * from './derive-account-xpub';
 export * from './guarded-transaction-signer';
 export * from './script-only-key-paths';
 export * from './sign-with-words';
+export * from './sub-transaction-signer';
 export * from './vkey-witnesses';

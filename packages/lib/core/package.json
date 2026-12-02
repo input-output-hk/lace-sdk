@@ -18,7 +18,8 @@
     "./dapp-connector/review": "./src/dapp-connector/review.ts",
     "./dapp-connector/utxo-selection": "./src/dapp-connector/utxo-selection.ts",
     "./dapp-connector/routing": "./src/dapp-connector/routing.ts",
-    "./dapp-connector/extensions": "./src/dapp-connector/extensions.ts"
+    "./dapp-connector/extensions": "./src/dapp-connector/extensions.ts",
+    "./dapp-connector/cip209": "./src/dapp-connector/cip209/index.ts"
   },
   "main": "src/index.ts",
   "files": [

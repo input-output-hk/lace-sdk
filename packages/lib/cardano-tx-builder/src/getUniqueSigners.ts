@@ -292,6 +292,26 @@ const spentScriptHashResolver =
   };
 
 /**
+ * The scripts a level can be witnessed with besides those of a witness set:
+ * the ones the resolved outputs carry. The ledger reads a script from an
+ * output the batch spends or references, so a native script supplied that
+ * way asks for the same signatures as one in a witness set.
+ *
+ * @param witnessScripts - The scripts of the witness set.
+ * @param resolvedInputs - The resolved UTxOs the batch spends or references.
+ * @returns The witness set scripts followed by the carried ones.
+ */
+const withCarriedScripts = (
+  witnessScripts: Cardano.Script[] | undefined,
+  resolvedInputs: Cardano.Utxo[],
+): Cardano.Script[] => [
+  ...(witnessScripts ?? []),
+  ...resolvedInputs.flatMap(([, { scriptReference }]) =>
+    scriptReference ? [scriptReference] : [],
+  ),
+];
+
+/**
  * Computes and returns a set of **unique signer key hashes** required
  * to authorize the given transaction.
  *
@@ -301,14 +321,17 @@ const spentScriptHashResolver =
  * - Stake withdrawals
  * - Certificates (stake, DRep, committee or pool-related)
  * - Voting procedures
- * - Native scripts the body needs, from its witness set or those of its
- *   sub transactions: one locking an input it spends, or one its
- *   withdrawals, certificates, voters, guards, minting policies or the
- *   guards its sub transactions require of it name. While an input is not
- *   resolved any script may lock it, so every native script counts.
+ * - Native scripts the body needs, from its witness set, those of its
+ *   sub transactions or an output among `resolvedInputs` that carries one:
+ *   one locking an input it spends, or one its withdrawals, certificates,
+ *   voters, guards, minting policies or the guards its sub transactions
+ *   require of it name. While an input is not resolved any script may lock
+ *   it, so every native script counts.
  *
  * @param tx - The transaction whose signers should be determined.
- * @param resolvedInputs - The list of resolved UTxOs referenced by the transaction.
+ * @param resolvedInputs - The resolved UTxOs the transaction spends, posts
+ *   as collateral or references. A native script read from a reference input
+ *   is seen only when that input is among them.
  * @returns A set of unique key hash strings representing all required signers.
  */
 export const getUniqueSignerKeyHashes = (
@@ -327,7 +350,10 @@ export const getUniqueSignerKeyHashes = (
     neededNativeScripts({
       body: tx.body,
       resolveSpentScriptHash: spentScriptHashResolver(resolvedInputs),
-      scripts: batchWitnessScripts(tx.body, tx.witness.scripts),
+      scripts: batchWitnessScripts(
+        tx.body,
+        withCarriedScripts(tx.witness.scripts, resolvedInputs),
+      ),
     }),
   );
 
@@ -344,20 +370,20 @@ export const getUniqueSignerKeyHashes = (
  * - Stake withdrawals
  * - Certificates (stake, DRep, committee or pool-related)
  * - Voting procedures
- * - Native scripts in its own witness set that its body needs, by the same
- *   rule as a top level body
+ * - Native scripts its body needs, by the same rule as a top level body,
+ *   from its own witness set or an output among `resolvedInputs` that
+ *   carries one
  *
  * Its direct deposits and account balance intervals need no signature, and
  * the guards it requires of the enclosing transaction are signed there. The
  * enclosing transaction carries the sub transaction byte for byte, so its
  * parties sign it before it is batched.
  *
- * Native scripts read from reference inputs are not seen; callers add the
- * keys they require themselves.
- *
  * @param subTransaction - The sub transaction whose signers should be determined.
  * @param resolvedInputs - The resolved UTxOs its inputs spend, including
- *   outputs of sub transactions batched before it.
+ *   outputs of sub transactions batched before it, and the ones the batch
+ *   references. A native script read from a reference input is seen only
+ *   when that input is among them.
  * @returns A set of unique key hash strings representing all required signers.
  */
 export const getUniqueSubTransactionSignerKeyHashes = (
@@ -372,7 +398,10 @@ export const getUniqueSubTransactionSignerKeyHashes = (
     neededNativeScripts({
       body: subTransaction.body,
       resolveSpentScriptHash: spentScriptHashResolver(resolvedInputs),
-      scripts: subTransaction.witness.scripts ?? [],
+      scripts: withCarriedScripts(
+        subTransaction.witness.scripts,
+        resolvedInputs,
+      ),
     }),
   );
 

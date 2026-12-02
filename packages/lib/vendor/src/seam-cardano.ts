@@ -26,6 +26,7 @@ export {
   batchLeavingOutputs,
   Cardano,
   createTxInspector,
+  inspectTransactionReview,
   Milliseconds,
   Serialization,
   toMergedBatchView,
@@ -34,6 +35,9 @@ export {
 } from '@lace-lib/cardano-core';
 export type {
   DijkstraReviewField,
+  TransactionReview,
+  TransactionReviewArgs,
+  TransactionReviewSubTransaction,
   TransactionSummaryInspection,
 } from '@lace-lib/cardano-core';
 export { HexBlob, isNotNil } from '@lace-lib/cardano-util';

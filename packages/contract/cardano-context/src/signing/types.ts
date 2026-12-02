@@ -16,6 +16,7 @@ import type {
 import type { GroupedAddress } from '@lace-lib/cardano-key-management';
 import type { HexBlob } from '@lace-lib/cardano-util';
 import type { HexBytes } from '@lace-lib/util';
+import type { Observable } from 'rxjs';
 
 /** Interface for Cardano key operations. */
 export interface CardanoKeyAgent {
@@ -36,6 +37,19 @@ export interface CardanoKeyAgent {
       scripts?: Cardano.Script[];
     },
   ): Promise<Map<Ed25519PublicKeyHex, string>>;
+
+  /**
+   * Signs the id of a subtransaction, the hash of its body, with the own keys
+   * its body and the native scripts of its witness set need, and returns the
+   * VKey witnesses. Absent on a key agent that cannot sign subtransactions.
+   */
+  signSubTransaction?(
+    subTransaction: Serialization.SubTransaction,
+    context: {
+      knownAddresses: GroupedAddress[];
+      utxo: Cardano.Utxo[];
+    },
+  ): Promise<Cardano.Signatures>;
 
   /** Signs raw bytes with a derived key. */
   signBlob(
@@ -84,10 +98,39 @@ export interface CardanoSignResult extends SignTransactionResult {
   signatureCount: number;
 }
 
-export type CardanoTransactionSigner = TransactionSigner<
-  CardanoSignRequest,
-  CardanoSignResult
+/**
+ * A request to witness subtransactions as a participant of someone else's
+ * batch: another party wraps them in a top-level transaction, pays the fee,
+ * posts the collateral and submits.
+ */
+export interface CardanoSignSubTransactionsRequest {
+  /** The subtransactions to witness, each as CBOR hex. */
+  serializedSubTransactions: readonly HexBytes[];
+}
+
+/**
+ * The VKey witnesses the wallet adds to each requested subtransaction, keyed
+ * by subtransaction id. A subtransaction the wallet has nothing to sign for
+ * maps to no witnesses.
+ */
+export type CardanoSubTransactionWitnesses = ReadonlyMap<
+  Cardano.TransactionId,
+  Cardano.Signatures
 >;
+
+/** Signs Cardano transactions and, where the wallet can, subtransactions. */
+export interface CardanoTransactionSigner
+  extends TransactionSigner<CardanoSignRequest, CardanoSignResult> {
+  /**
+   * Witnesses subtransactions without changing their bytes, under one user
+   * authentication for the whole request. Absent on a signer that cannot sign
+   * subtransactions: one that delegates to a device, the remote signer page
+   * or the host ceremony.
+   */
+  signSubTransactions?(
+    request: CardanoSignSubTransactionsRequest,
+  ): Observable<CardanoSubTransactionWitnesses>;
+}
 
 /** Data sign request. */
 export interface CardanoSignDataRequest {

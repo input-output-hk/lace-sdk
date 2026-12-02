@@ -672,6 +672,89 @@ describe('reconcileInFlightTransactions', () => {
     );
   });
 
+  describe('transactions that spend an output a subtransaction of a batch pays', () => {
+    const SUB_TX = txId('e1');
+    /** A batch whose subtransaction pays an output under its own id. */
+    const batch: DecodedInFlightTransaction = {
+      ...entry(TX, { invalidHereafter: BOUND }),
+      effects: {
+        consumedInputs: [OWN_UTXO[0]],
+        producedOutputs: [utxoUnder(TX), utxoUnder(SUB_TX)],
+      },
+    };
+    const child = entry(LATER_TX, {
+      invalidHereafter: BOUND + 500,
+      consumedInputs: [{ txId: SUB_TX, index: 0 }],
+    });
+
+    it('expire with the batch, whatever their own bound', () => {
+      expectReconciliation({
+        accounts: [KEY_A],
+        inFlight: inFlightOf(child, absent(batch)),
+        activities: {
+          [KEY_A.accountId]: [
+            pendingRow(KEY_A.accountId, TX),
+            pendingRow(KEY_A.accountId, LATER_TX),
+          ],
+        },
+        utxos: { [KEY_A.accountId]: [OWN_UTXO] },
+        expected: '(ab)',
+        values: {
+          a: removed(batch, child),
+          b: rowsRemoved(KEY_A.accountId, TX, LATER_TX),
+        },
+      });
+    });
+
+    it('stay while the batch stays, although their network shows them', () => {
+      expectReconciliation({
+        accounts: [KEY_A],
+        inFlight: inFlightOf(batch, child),
+        utxos: { [KEY_A.accountId]: [OWN_UTXO] },
+        history: {
+          [KEY_A.accountId]: {
+            [ADDRESS]: storedAt([historyItem(TX), historyItem(LATER_TX)]),
+          },
+        },
+        expected: '',
+      });
+    });
+
+    it('settle with the batch once the synced UTxOs reflect its spend', () => {
+      expectReconciliation({
+        accounts: [KEY_A],
+        inFlight: inFlightOf(batch, child),
+        history: {
+          [KEY_A.accountId]: {
+            [ADDRESS]: storedAt([historyItem(TX), historyItem(LATER_TX)]),
+          },
+        },
+        expected: 'a',
+        values: { a: removed(batch, child) },
+      });
+    });
+
+    it('never tie an entry to itself when it names an output under its own ids', () => {
+      const selfSpending: DecodedInFlightTransaction = {
+        ...batch,
+        effects: {
+          ...batch.effects,
+          consumedInputs: [OWN_UTXO[0], { txId: SUB_TX, index: 0 }],
+        },
+      };
+
+      expectReconciliation({
+        accounts: [KEY_A],
+        inFlight: inFlightOf(selfSpending),
+        history: {
+          [KEY_A.accountId]: { [ADDRESS]: storedAt([historyItem(TX)]) },
+        },
+        expected: 'a',
+        values: { a: removed(selfSpending) },
+      });
+    });
+  });
+
   describe('transactions that spend the outputs of an entry that stays', () => {
     const parent = entry(TX, {
       invalidHereafter: BOUND,

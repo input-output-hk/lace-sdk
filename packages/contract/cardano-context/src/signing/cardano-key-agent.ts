@@ -1,9 +1,11 @@
 import { SodiumBip32Ed25519 } from '@lace-lib/cardano-crypto';
 import {
+  type GroupedAddress,
   InMemoryKeyAgent,
   KeyPurpose,
   KeyRole,
   type SerializableInMemoryKeyAgentData,
+  type SignTransactionContext,
   util,
 } from '@lace-lib/cardano-key-management';
 import {
@@ -140,25 +142,43 @@ export const deriveDRepKeyHash = async ({
     await deriveBip32PublicKey(extendedAccountPublicKey, KeyRole.DRep, 0),
   );
 
-const wrapInMemoryKeyAgent = (keyAgent: InMemoryKeyAgent): CardanoKeyAgent => ({
-  signTransaction: async (txBody, context) => {
-    const coreBody = txBody.toCore();
-    const inputResolver = createInputResolver(context.utxo);
-    const txInKeyPathMap = await util.createTxInKeyPathMap(
-      coreBody,
-      context.knownAddresses,
+/**
+ * The key agent's signing context for a transaction or subtransaction body:
+ * the key path and the address of every input the account's UTxOs resolve.
+ */
+const signingContextOf = async (
+  body: Cardano.SubTransactionBody | Cardano.TxBody,
+  {
+    knownAddresses,
+    utxo,
+  }: { knownAddresses: GroupedAddress[]; utxo: Cardano.Utxo[] },
+): Promise<SignTransactionContext> => {
+  const inputResolver = createInputResolver(utxo);
+  return {
+    knownAddresses,
+    txInKeyPathMap: await util.createTxInKeyPathMap(
+      body,
+      knownAddresses,
       inputResolver,
-    );
-    return keyAgent.signTransaction(txBody, {
-      knownAddresses: context.knownAddresses,
-      txInKeyPathMap,
+    ),
+    spentOutputAddresses: await util.createSpentOutputAddresses(
+      body,
+      inputResolver,
+    ),
+  };
+};
+
+const wrapInMemoryKeyAgent = (keyAgent: InMemoryKeyAgent): CardanoKeyAgent => ({
+  signTransaction: async (txBody, context) =>
+    keyAgent.signTransaction(txBody, {
+      ...(await signingContextOf(txBody.toCore(), context)),
       scripts: context.scripts,
-      spentOutputAddresses: await util.createSpentOutputAddresses(
-        coreBody,
-        inputResolver,
-      ),
-    });
-  },
+    }),
+  signSubTransaction: async (subTransaction, context) =>
+    keyAgent.signSubTransaction(
+      subTransaction,
+      await signingContextOf(subTransaction.toCore().body, context),
+    ),
   signBlob: async (derivationPath, blob) =>
     keyAgent.signBlob(derivationPath, blob),
 });

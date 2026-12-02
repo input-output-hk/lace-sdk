@@ -73,6 +73,26 @@ const calls = (source: ts.Node, name: string) =>
     node => ts.isCallExpression(node) && memberName(node.expression) === name,
   );
 
+/**
+ * Counts the calls of a function in every source file under a directory.
+ *
+ * @param directory - The directory, relative to the repository root
+ * @param name - The name the function is called by
+ * @returns The number of calls per file, for the files that call it
+ */
+const callers = (directory: string, name: string): Record<string, number> => {
+  const found: Record<string, number> = {};
+  for (const filePath of ts.sys.readDirectory(resolve(root, directory), [
+    '.ts',
+    '.tsx',
+  ])) {
+    const path = relative(root, filePath).replaceAll('\\', '/');
+    const count = calls(readSource(path), name);
+    if (count > 0) found[path] = count;
+  }
+  return found;
+};
+
 describe('Cardano submission writers', () => {
   it('has no unreviewed direct provider submission, including additional sites in an existing writer', () => {
     const found: Record<string, number> = {};
@@ -132,6 +152,23 @@ describe('Cardano submission writers', () => {
         'inFlightRecordAction',
       ),
     ).toBe(2);
+  });
+
+  it('submits a balanceAndSignTx transaction through the reviewed dApp connector sites and their recorders', () => {
+    const source = 'packages/module/dapp-connector-cardano/src';
+    const browser = `${source}/browser/store/side-effects.ts`;
+    const mobile = `${source}/mobile/store/side-effects.ts`;
+    const mobileHandler = `${source}/mobile/services/cip30-message-handler.ts`;
+
+    expect(callers(source, 'settleSignedTransaction')).toEqual({
+      [browser]: 1,
+      [mobile]: 1,
+    });
+    expect(callers(source, 'submitSignedTransaction')).toEqual({
+      [mobileHandler]: 1,
+      [mobile]: 1,
+    });
+    expect(calls(readSource(mobile), 'inFlightRecordActions')).toBe(2);
   });
 
   it('registers the tx-executor recorder in the full Cardano store', () => {

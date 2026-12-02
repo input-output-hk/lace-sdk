@@ -66,6 +66,28 @@ export class EvaluatedFeeShortfallError extends Error {
 }
 
 /**
+ * The fee and the selection did not settle within the iterations balancing
+ * allows.
+ */
+export class BalancingExhaustedError extends Error {
+  public constructor(message = BALANCE_EXHAUSTED_MESSAGE) {
+    super(message);
+    this.name = 'BalancingExhaustedError';
+  }
+}
+
+/**
+ * A change output holds less than its minimum UTxO value, so the balanced
+ * transaction could not ship.
+ */
+export class ChangeBelowMinimumError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = 'ChangeBelowMinimumError';
+  }
+}
+
+/**
  * Coalesces the values of all inputs (by looking them up in `resolvedInputs`).
  *
  * For each input in `inputs`, finds the matching UTxO in `resolvedInputs` and gathers its value;
@@ -179,6 +201,19 @@ const computeVkWitnessesCost = (
 };
 
 /**
+ * The fee the ledger charges for bytes added to a transaction after it is
+ * priced, such as the vkey witnesses its sub transactions still lack.
+ *
+ * @param bytes - The bytes added.
+ * @param minFeeCoefficient - Protocol parameter `a`.
+ * @returns The fee of those bytes in lovelace, rounded up.
+ */
+const computeAddedBytesCost = (
+  bytes: number,
+  minFeeCoefficient: number,
+): bigint => BigInt(Math.ceil(bytes * minFeeCoefficient));
+
+/**
  * Verifies that every change output meets the minimum UTxO value (min-ADA)
  * rule.
  *
@@ -188,7 +223,8 @@ const computeVkWitnessesCost = (
  *
  * @param changeOutputs - The change outputs to verify.
  * @param protocolParameters - Protocol parameters (for min-ADA calculation).
- * @throws Error When a change output holds less than its min-ADA requirement.
+ * @throws `ChangeBelowMinimumError` When a change output holds less than its
+ *   min-ADA requirement.
  */
 const assertChangeOutputsMeetMinAda = (
   changeOutputs: Cardano.TxOut[],
@@ -200,7 +236,7 @@ const assertChangeOutputsMeetMinAda = (
       BigInt(protocolParameters.coinsPerUtxoByte),
     );
     if (changeOutput.value.coins < minUtxoValue) {
-      throw new Error(
+      throw new ChangeBelowMinimumError(
         `Change output is below the minimum UTxO value: holds ${changeOutput.value.coins} lovelace, requires ${minUtxoValue}`,
       );
     }
@@ -224,7 +260,8 @@ const assertChangeOutputsMeetMinAda = (
  * 7. If the new fee is higher than the working fee, update the fee and repeat.
  * 8. When stable, verify with {@link isTransactionBalanced}; if not balanced, iterate again.
  *
- * @throws Error If the transaction cannot be balanced after iterations.
+ * @throws `BalancingExhaustedError` If the transaction cannot be balanced
+ *   after iterations.
  *
  * @param params - See {@link BalanceTransactionParams}.
  * @returns The balanced transaction (with inputs, change, and final fee set).
@@ -237,6 +274,7 @@ const runBalancingLoop = ({
   referenceUtxos,
   subTransactions = [],
   subTransactionUtxos = [],
+  subTransactionWitnessBytes = 0,
   registeredPools = new Set(),
   protocolParameters,
   coinSelector,
@@ -339,6 +377,8 @@ const runBalancingLoop = ({
     const uniqueSigners = getUniqueSignerKeyHashes(balancedTx, [
       ...selection,
       ...(collateralUtxos ?? []),
+      ...(referenceUtxos ?? []),
+      ...subTransactionUtxos,
     ]);
     const vkWitnessesCost = computeVkWitnessesCost(
       uniqueSigners.size,
@@ -350,7 +390,12 @@ const runBalancingLoop = ({
         [...selection, ...(referenceUtxos ?? []), ...subTransactionUtxos],
         protocolParameters,
         subTransactions,
-      ) + vkWitnessesCost;
+      ) +
+      vkWitnessesCost +
+      computeAddedBytesCost(
+        subTransactionWitnessBytes,
+        protocolParameters.minFeeCoefficient,
+      );
 
     if (computedFee > fee) {
       fee = computedFee;
@@ -371,7 +416,7 @@ const runBalancingLoop = ({
   }
 
   if (!balancedTx || !isBalanced) {
-    throw new Error(BALANCE_EXHAUSTED_MESSAGE);
+    throw new BalancingExhaustedError();
   }
 
   return { tx: balancedTx, selection };
@@ -385,7 +430,7 @@ const runBalancingLoop = ({
  */
 const isRecoverableBySelectorSwap = (error: unknown): boolean =>
   error instanceof InputSelectionError ||
-  (error instanceof Error && error.message === BALANCE_EXHAUSTED_MESSAGE);
+  error instanceof BalancingExhaustedError;
 
 /**
  * Wraps the fallback selector's failure so callers can tell that both
@@ -394,7 +439,8 @@ const isRecoverableBySelectorSwap = (error: unknown): boolean =>
  * actionable diagnosis: a `BalanceInsufficient` from Large-First proves the
  * funds genuinely cannot cover the target. An {@link InputSelectionError}
  * keeps its `failure` discriminator so genuine insufficiency remains
- * detectable.
+ * detectable, and an exhausted loop or a change output below its minimum
+ * keeps its type.
  */
 const asFallbackFailure = (fallbackError: unknown): Error => {
   const message =
@@ -402,9 +448,16 @@ const asFallbackFailure = (fallbackError: unknown): Error => {
       ? fallbackError.message
       : String(fallbackError);
   const wrappedMessage = `${BALANCE_EXHAUSTED_MESSAGE} with fallback coin selector: ${message}`;
-  return fallbackError instanceof InputSelectionError
-    ? new InputSelectionError(fallbackError.failure, wrappedMessage)
-    : new Error(wrappedMessage);
+  if (fallbackError instanceof InputSelectionError) {
+    return new InputSelectionError(fallbackError.failure, wrappedMessage);
+  }
+  if (fallbackError instanceof BalancingExhaustedError) {
+    return new BalancingExhaustedError(wrappedMessage);
+  }
+  if (fallbackError instanceof ChangeBelowMinimumError) {
+    return new ChangeBelowMinimumError(wrappedMessage);
+  }
+  return new Error(wrappedMessage);
 };
 
 /**
@@ -478,7 +531,10 @@ export const balanceTransaction = ({
  * `balancedTx.body.fee` (the balancer already funded that from inputs); with no
  * change output there is nowhere to refund a saving, so the balanced fee ships
  * unchanged. The body is priced with `subTransactions`, the sub transactions it
- * carries, as encoded.
+ * carries, as encoded, plus `subTransactionWitnessBytes`, the bytes of the vkey
+ * witnesses still to be added inside them. With `shouldKeepEarlierOutputs` only the outputs from
+ * `firstChangeIndex` on may take the saving, so outputs a caller must keep as
+ * given are never credited.
  *
  * @throws `EvaluatedFeeShortfallError` When the balanced fee does not cover
  *   the body that would ship — the shipped fee is always one proven to cover
@@ -494,7 +550,9 @@ export const correctFeeAfterEvaluation = ({
   scriptIntegrityHash,
   deriveCollateralFields,
   subTransactions,
+  subTransactionWitnessBytes = 0,
   firstChangeIndex,
+  shouldKeepEarlierOutputs = false,
 }: {
   balancedTx: Cardano.Tx;
   evaluatedRedeemers: Cardano.Redeemer[];
@@ -504,7 +562,9 @@ export const correctFeeAfterEvaluation = ({
   scriptIntegrityHash?: Cardano.TxBody['scriptIntegrityHash'];
   deriveCollateralFields: (fee: Cardano.Lovelace) => CollateralBodyFields;
   subTransactions?: readonly Serialization.SubTransaction[];
+  subTransactionWitnessBytes?: number;
   firstChangeIndex: number;
+  shouldKeepEarlierOutputs?: boolean;
 }): {
   outputs: Cardano.TxOut[];
   fee: Cardano.Lovelace;
@@ -529,7 +589,9 @@ export const correctFeeAfterEvaluation = ({
   };
   const appendedChangeIndex = largestAtChangeAddress(firstChangeIndex);
   const changeIndex =
-    appendedChangeIndex < 0 ? largestAtChangeAddress(0) : appendedChangeIndex;
+    appendedChangeIndex < 0 && !shouldKeepEarlierOutputs
+      ? largestAtChangeAddress(0)
+      : appendedChangeIndex;
 
   // Build the exact body shipped at `fee` and return its required minimum fee.
   // `collateralReturn: undefined` clears any pre-balance seeded return before
@@ -572,7 +634,11 @@ export const correctFeeAfterEvaluation = ({
     );
     const requiredFee =
       minFee(candidate, resolvedInputs, protocolParameters, subTransactions) +
-      vkCost;
+      vkCost +
+      computeAddedBytesCost(
+        subTransactionWitnessBytes,
+        protocolParameters.minFeeCoefficient,
+      );
     return { requiredFee, outputs, collateralFields };
   };
 

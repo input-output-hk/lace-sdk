@@ -27,10 +27,12 @@ const outpointKey = (input: Pick<Cardano.TxIn, 'index' | 'txId'>): string =>
 
 /**
  * The in-flight effects of an inspected transaction: copies of what the chain
- * applies if it lands. That is its inputs, outputs and withdrawals, or, when
- * it is flagged `isValid` false, its collateral inputs and collateral return.
- * The node refuses a transaction whose flag disagrees with its scripts, so the
- * flag of an accepted one names the effects it lands with.
+ * applies if it lands. That is its inputs, outputs, withdrawals and direct
+ * deposits, those of its subtransactions included, or, when it is flagged
+ * `isValid` false, its collateral inputs and collateral return: the flag
+ * covers the whole batch, so no subtransaction applies either. The node
+ * refuses a transaction whose flag disagrees with its scripts, so the flag of
+ * an accepted one names the effects it lands with.
  */
 export const inFlightEffectsOf = (
   effects: CardanoTxEffects,
@@ -41,6 +43,9 @@ export const inFlightEffectsOf = (
         producedOutputs: [...effects.producedOutputs],
         ...(effects.withdrawals.length > 0 && {
           withdrawals: [...effects.withdrawals],
+        }),
+        ...(effects.directDeposits.length > 0 && {
+          directDeposits: [...effects.directDeposits],
         }),
       }
     : {
@@ -54,8 +59,9 @@ export const inFlightEffectsOf = (
  * The in-flight record of a signed transaction, read from its bytes alone with
  * no ownership resolution: what `recordInFlightTransaction` takes once a
  * provider accepted the bytes. `invalidHereafter` is the body's upper validity
- * bound, absent when the body sets none; the reducer then applies the cut-off
- * from the network tip.
+ * bound, or the earliest bound of any level when it carries subtransactions,
+ * absent when no level sets one; the reducer then applies the cut-off from the
+ * network tip.
  *
  * `chainId` names the network the bytes were submitted to, which keys the
  * entry. Throws when the CBOR is not a transaction, so a writer decides what a

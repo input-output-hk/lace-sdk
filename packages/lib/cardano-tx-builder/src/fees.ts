@@ -134,7 +134,7 @@ export const batchScriptUsage = (
  * @param pparams - The protocol parameters.
  * @param subTransactions - The sub transactions its body carries, as encoded.
  */
-const minScriptFee = (
+export const minScriptFee = (
   tx: Cardano.Tx,
   resolvedInputs: Cardano.Utxo[],
   pparams: MinFeeProtocolParameters,

@@ -11,6 +11,13 @@ import {
 import type { DijkstraReviewField } from '@lace-lib/vendor';
 
 const { CborReaderState: State } = Serialization;
+
+/** The fields the body of a top-level transaction must carry. */
+const TRANSACTION_BODY_KEYS = [0n, 1n, 2n] as const;
+
+/** The fields the body of a subtransaction must carry. */
+const SUB_TRANSACTION_BODY_KEYS = [0n, 1n] as const;
+
 const keyIdentity = (reader: Serialization.CborReader, depth = 0): string => {
   if (depth > 64) throw new Error('Transaction nesting is too deep');
   // Scalar CBOR states are consumed by the default branch.
@@ -205,6 +212,26 @@ const checkProtocolUpdate = (reader: Serialization.CborReader): void => {
   reader.readEndArray();
 };
 
+/**
+ * Checks the guards a level demands of the top-level transaction. The data a
+ * guard is supplied with is Plutus data, whose maps may repeat keys, so only
+ * the credentials are checked for duplicates.
+ */
+const checkRequiredTopLevelGuards = (
+  reader: Serialization.CborReader,
+): void => {
+  reader.readStartMap();
+  const credentials = new Set<string>();
+  while (reader.peekState() !== State.EndMap) {
+    const credential = keyIdentity(reader);
+    if (credentials.has(credential))
+      throw new Error('Duplicate required top-level guard');
+    credentials.add(credential);
+    reader.skipValue();
+  }
+  reader.readEndMap();
+};
+
 const checkBodyField = (
   reader: Serialization.CborReader,
   key: bigint,
@@ -228,12 +255,25 @@ const checkBodyField = (
     case 6n:
       checkProtocolUpdate(reader);
       return;
+    case 23n:
+      checkSubTransactions(reader);
+      return;
+    case 24n:
+      checkRequiredTopLevelGuards(reader);
+      return;
     default:
       checkMaps(reader);
   }
 };
 
-const checkBody = (reader: Serialization.CborReader): void => {
+/**
+ * Checks the body of one level. The top-level transaction must carry inputs,
+ * outputs and a fee. A subtransaction pays no fee of its own.
+ */
+const checkBody = (
+  reader: Serialization.CborReader,
+  requiredKeys: readonly bigint[],
+): void => {
   reader.readStartMap();
   const keys = new Set<bigint>();
   while (reader.peekState() !== State.EndMap) {
@@ -243,7 +283,7 @@ const checkBody = (reader: Serialization.CborReader): void => {
     checkBodyField(reader, key);
   }
   reader.readEndMap();
-  if (![0n, 1n, 2n].every(key => keys.has(key)))
+  if (!requiredKeys.every(key => keys.has(key)))
     throw new Error('Missing transaction body field');
 };
 
@@ -336,6 +376,113 @@ export class TransactionReviewError extends Error {
   }
 }
 
+/**
+ * Checks every subtransaction with the rules of the top-level transaction: its
+ * body, its witnesses and its auxiliary data. A subtransaction has no script
+ * validity flag of its own.
+ */
+const checkSubTransactions = (reader: Serialization.CborReader): void => {
+  readSet(reader);
+  while (reader.peekState() !== State.EndArray) {
+    const size = reader.readStartArray();
+    if (size !== null && size !== 3)
+      throw new Error('Unsupported subtransaction envelope');
+    checkBody(reader, SUB_TRANSACTION_BODY_KEYS);
+    checkWitnessKeys(reader);
+    if (reader.peekState() === State.Null) reader.readNull();
+    else checkAuxiliaryData(reader);
+    reader.readEndArray();
+  }
+  reader.readEndArray();
+};
+
+/**
+ * Requires the auxiliary data of a level to be the data its body commits to.
+ * The original CBOR is hashed, since valid non-canonical metadata has a
+ * different commitment than its re-encoding.
+ */
+const assertAuxiliaryDataCommitment = (
+  auxiliaryData: Serialization.AuxiliaryData | undefined,
+  committedHash: string | undefined,
+): void => {
+  const auxiliaryHash = auxiliaryData
+    ? Crypto.blake2b.hash(auxiliaryData.toCbor(), 32)
+    : undefined;
+  if (committedHash !== auxiliaryHash)
+    throw new Error('Auxiliary data does not match the signed commitment');
+};
+
+/** The body of a level: the top-level transaction or a subtransaction. */
+type LevelBody = Cardano.SubTransactionBody | Cardano.TxBody;
+
+/**
+ * Requires the key of an account entry to be a reward account. The decoder
+ * keeps any address it is given as the key, and the review would show it as
+ * the account.
+ *
+ * @throws Error when the key is an address of another kind
+ */
+const assertRewardAccount = (account: string): void => {
+  if (Cardano.Address.fromString(account)?.asReward() === undefined)
+    throw new Error('Account is not a reward account');
+};
+
+/**
+ * Requires a coin amount or balance bound to be zero or more. The ledger
+ * has no negative coin, and the review would show one as written.
+ *
+ * @throws Error when the amount is negative
+ */
+const assertCoin = (coin: bigint | undefined): void => {
+  if (coin !== undefined && coin < 0n) throw new Error('Negative coin amount');
+};
+
+/**
+ * Refuses the account entries of a level the ledger cannot accept: a
+ * withdrawal, direct deposit or required balance whose account is not a
+ * reward account, or whose amount or bound is negative. The network of each
+ * account is checked with the rest of the network binding, before the review.
+ *
+ * @param body - The body of the level
+ * @throws Error when an entry names no reward account or a negative coin
+ */
+const assertAccountEntries = (body: LevelBody): void => {
+  for (const { quantity, stakeAddress } of [
+    ...(body.withdrawals ?? []),
+    ...(body.directDeposits ?? []),
+  ]) {
+    assertRewardAccount(stakeAddress);
+    assertCoin(quantity);
+  }
+  for (const { interval, rewardAccount } of [
+    ...(body.accountBalanceIntervals ?? []),
+    ...('startingAccountBalanceIntervals' in body
+      ? body.startingAccountBalanceIntervals ?? []
+      : []),
+  ]) {
+    assertRewardAccount(rewardAccount);
+    assertCoin(interval.exactBalance);
+    assertCoin(interval.inclusiveLowerBound);
+    assertCoin(interval.exclusiveUpperBound);
+  }
+};
+
+/**
+ * Decodes the transaction a dApp asks to sign and refuses what the review
+ * cannot show in full: malformed or ambiguous encodings, auxiliary data a
+ * level does not commit to, account entries the ledger cannot accept and
+ * transactions marked as failing script validation. Subtransactions are held
+ * to the rules of the top-level transaction.
+ *
+ * @param txHex - The transaction CBOR as the dApp sent it
+ * @param policy - What the calling surface shows: the Dijkstra parts it
+ *   renders, and whether it reviews pool retirements. A part or a retirement
+ *   it does not show is refused
+ * @returns The decoded transaction, which keeps the original bytes
+ * @throws TransactionReviewError when the transaction is marked as failing
+ *   script validation or carries a Dijkstra part the surface does not render
+ * @throws Error when the transaction cannot be reviewed in full otherwise
+ */
 export const decodeReviewTransaction = (
   txHex: string,
   policy: {
@@ -349,7 +496,7 @@ export const decodeReviewTransaction = (
   const size = reader.readStartArray();
   if (size !== null && size !== 3 && size !== 4)
     throw new Error('Unsupported transaction envelope');
-  checkBody(reader);
+  checkBody(reader, TRANSACTION_BODY_KEYS);
   checkWitnessKeys(reader);
   if (size === 4) reader.readBoolean();
   checkAuxiliaryData(reader);
@@ -360,18 +507,23 @@ export const decodeReviewTransaction = (
   const tx = Serialization.Transaction.fromCbor(Serialization.TxCBOR(txHex), {
     strict: true,
   });
-  const { body, isValid } = tx.toCore();
-  const auxiliaryData = tx.auxiliaryData();
-  // Hash the original CBOR: valid non-canonical metadata has a different commitment.
-  const auxiliaryHash = auxiliaryData
-    ? Crypto.blake2b.hash(auxiliaryData.toCbor(), 32)
-    : undefined;
-  if (body.auxiliaryDataHash !== auxiliaryHash)
-    throw new Error('Auxiliary data does not match the signed commitment');
+  const core = tx.toCore();
+  const { body, isValid } = core;
+  assertAuxiliaryDataCommitment(tx.auxiliaryData(), body.auxiliaryDataHash);
+  for (const subTransaction of tx.body().subTransactions()?.values() ?? [])
+    assertAuxiliaryDataCommitment(
+      subTransaction.auxiliaryData(),
+      subTransaction.body().toCore().auxiliaryDataHash,
+    );
+  for (const level of [
+    body,
+    ...(body.subTransactions ?? []).map(subTransaction => subTransaction.body),
+  ])
+    assertAccountEntries(level);
   // Retirement only schedules a later refund. Its amount and beneficiary require pool state.
   if (
     !policy.supportsPoolRetirement &&
-    toMergedBatchView(tx.toCore()).body.certificates?.some(
+    toMergedBatchView(core).body.certificates?.some(
       certificate =>
         certificate.__typename === Cardano.CertificateType.PoolRetirement,
     )

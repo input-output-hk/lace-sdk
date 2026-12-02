@@ -93,7 +93,7 @@ type IntoTokenTransferValueProps = {
  * `OnChainTx` / `HydratedTx`, which carry `inputSource` and omit `isValid`. Neither field alone
  * covers both shapes, so prefer `inputSource` when present and fall back to `isValid`.
  */
-const isPhase2Failure = (tx: Cardano.Tx): boolean => {
+export const isPhase2Failure = (tx: Cardano.Tx): boolean => {
   const { inputSource } = tx as Partial<Pick<Cardano.OnChainTx, 'inputSource'>>;
 
   return inputSource === undefined

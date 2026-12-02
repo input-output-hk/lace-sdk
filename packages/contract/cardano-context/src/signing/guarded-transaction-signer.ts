@@ -32,11 +32,19 @@ const REFUSE_ON_FAILURE: CollateralOwnershipErrorCase =
  * guarantee at runtime: a `collateralInputResolver` or `knownAddresses`
  * missing behind an `as unknown as` cast, a tx whose CBOR does not decode, or
  * an unexpected throw anywhere in the evaluation.
+ *
+ * Subtransaction signing passes through to a signer that offers it. A
+ * subtransaction body carries no collateral inputs and no collateral return:
+ * the party that wraps it posts the collateral on the top-level transaction,
+ * which this path never signs, so the rule has nothing to refuse there.
  */
 export const withCollateralOwnershipGuard = (
   signer: CardanoTransactionSigner,
   context: CardanoTransactionSignerContext,
 ): CardanoTransactionSigner => ({
+  ...(signer.signSubTransactions && {
+    signSubTransactions: signer.signSubTransactions.bind(signer),
+  }),
   sign: (request: CardanoSignRequest): Observable<CardanoSignResult> => {
     if (!context.collateralInputResolver || !context.knownAddresses) {
       return throwError(() => new CollateralOwnershipError(REFUSE_ON_FAILURE));

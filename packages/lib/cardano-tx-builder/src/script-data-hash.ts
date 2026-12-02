@@ -5,6 +5,33 @@ import type * as Crypto from '@lace-lib/cardano-crypto';
 
 const CBOR_EMPTY_MAP = new Uint8Array([0xa0]);
 
+/**
+ * A script data hash of 32 zero bytes, written on a body before balancing so
+ * the fee prices the field. The real hash replaces it once the redeemers are
+ * evaluated.
+ */
+export const DUMMY_SCRIPT_INTEGRITY_HASH = '0'.repeat(
+  64,
+) as Crypto.Hash32ByteBase16;
+
+/**
+ * Thrown when a transaction runs a Plutus script of a language the protocol
+ * parameters given to the builder carry no cost model for. The script data
+ * hash covers the cost model of every language used, so it cannot be
+ * computed.
+ */
+export class MissingCostModelError extends Error {
+  public constructor(
+    /** The language without a cost model. */
+    readonly language: Cardano.PlutusLanguageVersion,
+  ) {
+    super(
+      `Missing cost model for Plutus${Cardano.PlutusLanguageVersion[language]} in the protocol parameters`,
+    );
+    this.name = 'MissingCostModelError';
+  }
+}
+
 const hexToBytes = (hex: string): Uint8Array =>
   Uint8Array.from(
     hex.match(/.{1,2}/g)?.map(byte => Number.parseInt(byte, 16)) ?? [],
@@ -33,7 +60,8 @@ const encodeDatumsSet = (datums: Cardano.PlutusData[]): Uint8Array =>
  * PPViewHashesDontMatch. Requires `setInConwayEra(true)` (set in the
  * TransactionBuilder ctor) so the serializers select the Conway forms.
  *
- * @throws Error When a used language has no cost model in `costModels`.
+ * @throws `MissingCostModelError` When a used language has no cost model in
+ *   `costModels`.
  */
 export const computeConwayScriptDataHash = (params: {
   costModels: Cardano.CostModels;
@@ -52,11 +80,7 @@ export const computeConwayScriptDataHash = (params: {
     // Skipping the language would hash an incomplete language view while the
     // node hashes the full one — an unexplained PPViewHashesDontMatch at submit
     // rather than a diagnosable failure here.
-    if (!costModel) {
-      throw new Error(
-        `Missing cost model for Plutus${Cardano.PlutusLanguageVersion[language]} in the protocol parameters`,
-      );
-    }
+    if (!costModel) throw new MissingCostModelError(language);
     requiredCostModels.insert(new Serialization.CostModel(language, costModel));
   }
 

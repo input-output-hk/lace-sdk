@@ -32,6 +32,14 @@ export type InspectedTxOutput = {
  * Wallet-relative effects of a transaction, decoded from its CBOR with no
  * network access.
  *
+ * A transaction that carries subtransactions is read as the batch the chain
+ * applies: inputs, outputs, withdrawals, direct deposits, certificates, votes,
+ * proposals and mint cover the top-level transaction and every subtransaction,
+ * the top level first and the subtransactions after it in batch order. The
+ * fee and the collateral are the top level's alone, since a subtransaction
+ * carries none. The ledger refuses a batch in which one level spends an output
+ * of another, so every input is resolved against the account's UTxOs only.
+ *
  * `netByTokenId` is the account's own balance change: outputs to own addresses
  * minus inputs resolved to own UTxOs. Inputs that do not resolve are foreign
  * (a DEX pool, a counterparty's collateral) and contribute nothing — they are
@@ -59,8 +67,13 @@ export type CardanoTxEffects = {
   proposalProcedureCount: number;
   /** Total lovelace withdrawn from reward accounts. */
   withdrawalTotal: bigint;
-  /** Every reward withdrawal in the body, whoever owns the reward account. */
+  /** Every reward withdrawal, at every level, whoever owns the reward account. */
   withdrawals: readonly Cardano.Withdrawal[];
+  /**
+   * Every direct deposit into a reward account, at every level, whoever owns
+   * the reward account.
+   */
+  directDeposits: readonly Cardano.Withdrawal[];
   /** Net mint per asset; negative quantities are burns. */
   mint: ReadonlyMap<Cardano.AssetId, bigint>;
   /**
@@ -81,7 +94,10 @@ export type CardanoTxEffects = {
      */
     assetsAtRisk: ReadonlyMap<Cardano.AssetId, bigint>;
   };
-  /** `invalid_hereafter` slot, when the transaction sets one. */
+  /**
+   * `invalid_hereafter` slot, when the transaction sets one: the earliest of
+   * the bounds its levels set, past which the whole batch is invalid.
+   */
   ttl?: number;
   /**
    * PAYMENT credential hashes of `accountAddresses`, hex. A policy can look for
@@ -91,9 +107,13 @@ export type CardanoTxEffects = {
    * with someone else's payment key would match while paying them.
    */
   ownPaymentCredentialHashes: ReadonlySet<string>;
-  /** Every input the transaction consumes, resolved or not. */
+  /** Every input the transaction consumes at any level, resolved or not. */
   consumedInputs: readonly Cardano.TxIn[];
-  /** Every output the transaction produces, as UTxOs under this tx's id. */
+  /**
+   * Every output the transaction produces, as UTxOs under the id of the level
+   * that pays them: this tx's id for the top level, the subtransaction's own
+   * id for a subtransaction.
+   */
   producedOutputs: readonly Cardano.Utxo[];
   /**
    * The transaction's `isValid` flag. `false` declares that its scripts fail:
@@ -186,6 +206,73 @@ const addToTotals = (
 };
 
 /**
+ * One level of a transaction: the top-level transaction, or one of the
+ * subtransactions it carries. Each level spends, pays, withdraws and deposits
+ * on its own, and its outputs are created under its own id.
+ */
+type TransactionLevel = {
+  id: Cardano.TransactionId;
+  body: Cardano.SubTransactionBody | Cardano.TxBody;
+  /** The datums of the level's own witness set. */
+  datums: readonly Cardano.PlutusData[] | undefined;
+};
+
+/**
+ * The levels of a transaction in the order the batch lists them: the
+ * top-level transaction, then each subtransaction. A transaction without
+ * subtransactions has its top level only.
+ */
+const transactionLevelsOf = (
+  transaction: Serialization.Transaction,
+  core: Cardano.Tx,
+): TransactionLevel[] => {
+  const topLevel: TransactionLevel = {
+    body: core.body,
+    datums: core.witness.datums,
+    id: transaction.getId(),
+  };
+  if (!core.body.subTransactions || core.body.subTransactions.length === 0)
+    return [topLevel];
+  return [
+    topLevel,
+    ...(transaction.body().subTransactions()?.values() ?? []).map(
+      subTransaction => {
+        const { body, witness } = subTransaction.toCore();
+        return { body, datums: witness.datums, id: subTransaction.getId() };
+      },
+    ),
+  ];
+};
+
+/**
+ * The earliest upper validity bound any level sets, as a slot number. The
+ * chain applies a batch whole, so it is invalid once one level is.
+ */
+const earliestInvalidHereafterOf = (
+  levels: readonly TransactionLevel[],
+): number | undefined => {
+  const bounds = levels.flatMap(({ body }) =>
+    body.validityInterval?.invalidHereafter === undefined
+      ? []
+      : [Number(body.validityInterval.invalidHereafter)],
+  );
+  return bounds.length === 0 ? undefined : Math.min(...bounds);
+};
+
+/** The token maps merged into one, quantities of the same asset summed. */
+const mergeMints = (
+  mints: readonly (Cardano.TokenMap | undefined)[],
+): ReadonlyMap<Cardano.AssetId, bigint> => {
+  const present = mints.filter(mint => mint !== undefined);
+  if (present.length === 1) return present[0];
+  const merged = new Map<Cardano.AssetId, bigint>();
+  for (const mint of present)
+    for (const [assetId, quantity] of mint)
+      merged.set(assetId, (merged.get(assetId) ?? 0n) + quantity);
+  return merged;
+};
+
+/**
  * Decode a transaction's CBOR into this account's view of it.
  *
  * Throws when the CBOR is not a transaction — callers that treat undecodable
@@ -206,59 +293,77 @@ export const inspectCardanoTxEffects = ({
   const core = transaction.toCore();
   const txId = transaction.getId();
   const { body } = core;
+  const levels = transactionLevelsOf(transaction, core);
 
   const ownAddresses = new Set<string>(accountAddresses);
   const ownUtxoByOutpoint = new Map<string, Cardano.Utxo>();
   for (const utxo of accountUtxos)
     ownUtxoByOutpoint.set(outpointOf(utxo[0]), utxo);
 
+  const producedOutputs = levels.flatMap(({ body: levelBody, id }) =>
+    levelBody.outputs.map(
+      (output, index) => [{ index, txId: id }, output] as Cardano.Utxo,
+    ),
+  );
+  const consumedInputs = levels.flatMap(({ body: levelBody }) =>
+    levelBody.inputs.map(input => ({ index: input.index, txId: input.txId })),
+  );
   const ownInputs: Cardano.Utxo[] = [];
   const unresolvedInputs: Cardano.TxIn[] = [];
-  for (const input of body.inputs) {
+  for (const input of consumedInputs) {
     const resolved = ownUtxoByOutpoint.get(outpointOf(input));
     if (resolved) ownInputs.push(resolved);
-    else unresolvedInputs.push({ index: input.index, txId: input.txId });
+    else unresolvedInputs.push(input);
   }
 
-  // Bound to the datum list, not to `core`: an output outliving this call must
-  // not pin the whole decoded transaction.
-  const witnessDatumList = core.witness.datums;
-  let witnessDatumsCache: Map<string, string> | undefined;
-  const witnessDatums = (): Map<string, string> =>
-    (witnessDatumsCache ??= witnessDatumsByHash(witnessDatumList));
+  const outputs: InspectedTxOutput[] = levels.flatMap(
+    ({ body: levelBody, datums }) => {
+      // Bound to the datum list, not to `core`: an output outliving this call
+      // must not pin the whole decoded transaction.
+      let witnessDatumsCache: Map<string, string> | undefined;
+      const witnessDatums = (): Map<string, string> =>
+        (witnessDatumsCache ??= witnessDatumsByHash(datums));
 
-  const outputs: InspectedTxOutput[] = body.outputs.map(output => {
-    let isScriptCache: boolean | undefined;
-    // Boxed, because the resolved value is legitimately `undefined` and that
-    // has to be told apart from "not computed yet".
-    let datumCache: { value: string | undefined } | undefined;
-    return {
-      address: output.address,
-      assets: output.value.assets ?? new Map<Cardano.AssetId, bigint>(),
-      coin: output.value.coins,
-      // Lazy and cached: the pending-activity path reads neither, and both cost
-      // more than the whole value-level decode. Both helpers must stay
-      // non-throwing — these run after the caller's decode try/catch, not in it.
-      get datumCborHex() {
-        datumCache ??= { value: datumCborHexOf(output, witnessDatums()) };
-        return datumCache.value;
-      },
-      hasDatum: output.datum !== undefined || output.datumHash !== undefined,
-      isOwn: ownAddresses.has(output.address),
-      get isScript() {
-        return (isScriptCache ??= isScriptAddress(output.address));
-      },
-    };
-  });
+      return levelBody.outputs.map(output => {
+        let isScriptCache: boolean | undefined;
+        // Boxed, because the resolved value is legitimately `undefined` and
+        // that has to be told apart from "not computed yet".
+        let datumCache: { value: string | undefined } | undefined;
+        return {
+          address: output.address,
+          assets: output.value.assets ?? new Map<Cardano.AssetId, bigint>(),
+          coin: output.value.coins,
+          // Lazy and cached: the pending-activity path reads neither, and both
+          // cost more than the whole value-level decode. Both helpers must
+          // stay non-throwing: these run after the caller's decode try/catch,
+          // not in it.
+          get datumCborHex() {
+            datumCache ??= { value: datumCborHexOf(output, witnessDatums()) };
+            return datumCache.value;
+          },
+          hasDatum:
+            output.datum !== undefined || output.datumHash !== undefined,
+          isOwn: ownAddresses.has(output.address),
+          get isScript() {
+            return (isScriptCache ??= isScriptAddress(output.address));
+          },
+        };
+      });
+    },
+  );
 
   const netByTokenId = new Map<TokenId, bigint>();
-  for (const output of body.outputs)
+  for (const [, output] of producedOutputs)
     if (ownAddresses.has(output.address))
       addToTotals(netByTokenId, output.value, 1n);
   for (const [, utxoOut] of ownInputs)
     addToTotals(netByTokenId, utxoOut.value, -1n);
   for (const [tokenId, net] of netByTokenId)
     if (net === 0n) netByTokenId.delete(tokenId);
+
+  const withdrawals = levels.flatMap(
+    ({ body: levelBody }) => levelBody.withdrawals ?? [],
+  );
 
   const ownCollateralInputs: Cardano.Utxo[] = [];
   for (const input of body.collaterals ?? []) {
@@ -287,7 +392,11 @@ export const inspectCardanoTxEffects = ({
     }
 
   return {
-    certificateCount: body.certificates?.length ?? 0,
+    certificateCount: levels.reduce(
+      (count, { body: levelBody }) =>
+        count + (levelBody.certificates?.length ?? 0),
+      0,
+    ),
     collateralInputs: (body.collaterals ?? []).map(input => ({
       index: input.index,
       txId: input.txId,
@@ -299,15 +408,19 @@ export const inspectCardanoTxEffects = ({
             { index: body.outputs.length, txId },
             body.collateralReturn,
           ] as Cardano.Utxo),
-    consumedInputs: body.inputs.map(input => ({
-      index: input.index,
-      txId: input.txId,
-    })),
+    consumedInputs,
+    directDeposits: levels.flatMap(
+      ({ body: levelBody }) => levelBody.directDeposits ?? [],
+    ),
     fee: body.fee,
     isValid: transaction.isValid(),
-    mint: body.mint ?? new Map<Cardano.AssetId, bigint>(),
+    mint: mergeMints(levels.map(({ body: levelBody }) => levelBody.mint)),
     netByTokenId,
-    proposalProcedureCount: body.proposalProcedures?.length ?? 0,
+    proposalProcedureCount: levels.reduce(
+      (count, { body: levelBody }) =>
+        count + (levelBody.proposalProcedures?.length ?? 0),
+      0,
+    ),
     outputs,
     ownCollateral: {
       assetsAtRisk: collateralAssetsAtRisk,
@@ -325,20 +438,19 @@ export const inspectCardanoTxEffects = ({
     },
     ownPaymentCredentialHashes: paymentCredentialHashesOf(accountAddresses),
     ownInputs,
-    producedOutputs: body.outputs.map(
-      (output, index) => [{ index, txId }, output] as Cardano.Utxo,
-    ),
-    ttl:
-      body.validityInterval?.invalidHereafter === undefined
-        ? undefined
-        : Number(body.validityInterval.invalidHereafter),
+    producedOutputs,
+    ttl: earliestInvalidHereafterOf(levels),
     txId,
     unresolvedInputs,
-    votingProcedureCount: body.votingProcedures?.length ?? 0,
-    withdrawalTotal: (body.withdrawals ?? []).reduce(
+    votingProcedureCount: levels.reduce(
+      (count, { body: levelBody }) =>
+        count + (levelBody.votingProcedures?.length ?? 0),
+      0,
+    ),
+    withdrawalTotal: withdrawals.reduce(
       (total, withdrawal) => total + withdrawal.quantity,
       0n,
     ),
-    withdrawals: body.withdrawals ?? [],
+    withdrawals,
   };
 };

@@ -117,7 +117,24 @@ const findReconciliation = ({
   const settled = new Set<InFlightTransactionKey>();
   const expired = new Set<InFlightTransactionKey>();
   const shown = new Set<InFlightTransactionKey>();
-  /** The entries that spend an output of an entry, by the entry's key. */
+  /**
+   * The key of the entry that pays outputs under a transaction id, by network
+   * and that id: the entry's own id, and the id of every subtransaction whose
+   * outputs it records.
+   */
+  const producers = new Map<string, InFlightTransactionKey>();
+  for (const [key, entry] of entries) {
+    const networkId = networkOf(entry);
+    producers.set(`${networkId}:${entry.txId}`, key);
+    for (const [{ txId }] of entry.effects.producedOutputs)
+      producers.set(`${networkId}:${txId}`, key);
+  }
+  /**
+   * The entries that spend an output of an entry, by the entry's key. An
+   * entry is never its own child: the ledger refuses a batch that spends its
+   * own outputs, so none is recorded, and the check only keeps an entry that
+   * names one of its own ids from being tied to itself.
+   */
   const children = new Map<
     InFlightTransactionKey,
     Set<InFlightTransactionKey>
@@ -126,8 +143,8 @@ const findReconciliation = ({
     const networkId = networkOf(entry);
     const view = viewOf(networkId);
     for (const input of entry.effects.consumedInputs) {
-      const parent: InFlightTransactionKey = `${networkId}:${input.txId}`;
-      if (!inFlight[parent]) continue;
+      const parent = producers.get(`${networkId}:${input.txId}`);
+      if (!parent || parent === key) continue;
       const dependents = children.get(parent) ?? new Set();
       dependents.add(key);
       children.set(parent, dependents);
@@ -206,8 +223,10 @@ const findReconciliation = ({
  * refetch reflects the spend the entry stays, so its inputs are not offered
  * again. An entry that stays offers its outputs that no entry spends, and
  * synced UTxOs from before it list none of them, so a transaction that spends
- * one stays with it, transitively. The confirmed activity replaces the
- * Pending one by ID, so settlement removes no activity.
+ * one stays with it, transitively. An entry pays outputs under its own ID and
+ * under the ID of each subtransaction it carries, and a spend of either makes
+ * a transaction its child. The confirmed activity replaces the Pending one by
+ * ID, so settlement removes no activity.
  *
  * Can no longer settle: the network shows nothing of it, and the provider,
  * asked once the network's stored tip was past the upper validity bound by

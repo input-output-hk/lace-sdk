@@ -111,6 +111,8 @@ export type IsTransactionBalancedParams = {
  *   what they leave to it.
  * - `subTransactionUtxos`: The resolved UTxOs the sub transactions spend and reference.
  *   Not selected by the coin selector.
+ * - `subTransactionWitnessBytes`: The bytes of the vkey witnesses still to be added inside
+ *   the sub transactions, so the fee prices them too. Defaults to none.
  * - `registeredPools`: Pools already registered on chain, whose registration in the batch
  *   updates their parameters and takes no pool deposit.
  * - `protocolParameters`: Protocol parameters.
@@ -128,6 +130,7 @@ export type BalanceTransactionParams = {
   referenceUtxos?: Cardano.Utxo[];
   subTransactions?: readonly Serialization.SubTransaction[];
   subTransactionUtxos?: Cardano.Utxo[];
+  subTransactionWitnessBytes?: number;
   registeredPools?: ReadonlySet<Cardano.PoolId>;
   protocolParameters: TransactionBuilderProtocolParameters;
   coinSelector: CoinSelector;

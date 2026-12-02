@@ -1,5 +1,21 @@
+export {
+  balanceSuppliedTransaction,
+  BodyLockedError,
+  CannotBalanceError,
+  EvaluationFailedError,
+  InvalidSuppliedTransactionError,
+  UnresolvedInputError,
+  UnsatisfiedGuardError,
+} from './balance-supplied-transaction';
+export type {
+  BalancedSuppliedTransaction,
+  BalanceSuppliedTransactionParams,
+  CannotBalanceReason,
+  SuppliedTransactionForm,
+} from './balance-supplied-transaction';
 export { EvaluatedFeeShortfallError } from './balancing';
 export { referenceScriptFee, referenceScriptSize } from './reference-scripts';
+export { MissingCostModelError } from './script-data-hash';
 export { auxiliaryDataHash, serializeTransaction } from './serialization';
 export {
   subTransactionImbalance,

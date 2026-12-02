@@ -5,6 +5,7 @@ import { Cardano, Serialization } from '@lace-lib/cardano-core';
 import { BigNumber, HexBytes, Timestamp } from '@lace-lib/util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { applyInFlightUtxoAdjustments } from '../../../src/apply-in-flight-utxo-adjustments';
 import { derivePendingActivityFromCbor } from '../../../src/store/helpers/derive-pending-activity-from-cbor';
 import {
   inFlightTransactionOf,
@@ -278,6 +279,147 @@ describe('inFlightTransactionOf', () => {
     expect(() =>
       inFlightTransactionOf({ serializedTx: HexBytes('deadbeef'), chainId }),
     ).toThrow();
+  });
+  describe('for a transaction that carries subtransactions', () => {
+    /** Spends a foreign input, pays an own output and deposits into an account. */
+    const paying: Cardano.SubTransaction = {
+      body: {
+        inputs: [{ txId: OTHER_TX_ID, index: 5 }],
+        outputs: [
+          output(OWN_ADDRESS, 4_000_000n),
+          output(FOREIGN_ADDRESS, 1_000_000n),
+        ],
+        directDeposits: [{ stakeAddress: REWARD_ACCOUNT, quantity: 750_000n }],
+        withdrawals: [
+          { stakeAddress: OTHER_REWARD_ACCOUNT, quantity: 2_000_000n },
+        ],
+      },
+      witness: { signatures: new Map() },
+    };
+    const payingId = Serialization.SubTransaction.fromCore(paying).getId();
+    /** Spends an own input that exists before the batch, pays an own output. */
+    const spending: Cardano.SubTransaction = {
+      body: {
+        inputs: [{ txId: OTHER_TX_ID, index: 6 }],
+        outputs: [output(OWN_ADDRESS_2, 3_900_000n)],
+        validityInterval: { invalidHereafter: Cardano.Slot(4_000) },
+      },
+      witness: { signatures: new Map() },
+    };
+    const spendingId = Serialization.SubTransaction.fromCore(spending).getId();
+
+    const batchTx = (body: Partial<Cardano.TxBody> = {}, isValid = true) =>
+      spendTx({ subTransactions: [paying, spending], ...body }, isValid);
+
+    it('carries its subtransactions under the ids their outputs are recorded with', () => {
+      const batch = Serialization.Transaction.fromCbor(
+        Serialization.TxCBOR(batchTx()),
+      );
+
+      expect(
+        batch
+          .body()
+          .subTransactions()!
+          .values()
+          .map(subTransaction => subTransaction.getId()),
+      ).toEqual([payingId, spendingId]);
+    });
+
+    it('records the inputs, outputs, withdrawals and direct deposits of every level', () => {
+      const serializedTx = batchTx({
+        directDeposits: [
+          { stakeAddress: OTHER_REWARD_ACCOUNT, quantity: 100_000n },
+        ],
+        withdrawals: [{ stakeAddress: REWARD_ACCOUNT, quantity: 1_000_000n }],
+      });
+      const txId = txIdOf(serializedTx);
+
+      expect(inFlightTransactionOf({ serializedTx, chainId })).toMatchObject({
+        txId,
+        effects: {
+          consumedInputs: [
+            { txId: PREV_TX_ID, index: 0 },
+            { txId: OTHER_TX_ID, index: 1 },
+            { txId: OTHER_TX_ID, index: 5 },
+            { txId: OTHER_TX_ID, index: 6 },
+          ],
+          producedOutputs: [
+            [{ txId, index: 0 }, output(FOREIGN_ADDRESS, 3_000_000n)],
+            [{ txId, index: 1 }, output(OWN_ADDRESS_2, 6_800_000n)],
+            [{ txId: payingId, index: 0 }, output(OWN_ADDRESS, 4_000_000n)],
+            [{ txId: payingId, index: 1 }, output(FOREIGN_ADDRESS, 1_000_000n)],
+            [{ txId: spendingId, index: 0 }, output(OWN_ADDRESS_2, 3_900_000n)],
+          ],
+          withdrawals: [
+            { stakeAddress: REWARD_ACCOUNT, quantity: 1_000_000n },
+            { stakeAddress: OTHER_REWARD_ACCOUNT, quantity: 2_000_000n },
+          ],
+          directDeposits: [
+            { stakeAddress: OTHER_REWARD_ACCOUNT, quantity: 100_000n },
+            { stakeAddress: REWARD_ACCOUNT, quantity: 750_000n },
+          ],
+        },
+      });
+    });
+
+    it('reserves the inputs of every level and offers the own outputs of every level', () => {
+      const serializedTx = batchTx();
+      const txId = txIdOf(serializedTx);
+      const ownUtxoAt = (index: number): Cardano.Utxo => [
+        {
+          txId: OTHER_TX_ID,
+          index,
+          address: Cardano.PaymentAddress(OWN_ADDRESS),
+        },
+        output(OWN_ADDRESS, 5_000_000n),
+      ];
+      const untouched: Cardano.Utxo = [
+        {
+          txId: OTHER_TX_ID,
+          index: 9,
+          address: Cardano.PaymentAddress(OWN_ADDRESS),
+        },
+        output(OWN_ADDRESS, 1_000_000n),
+      ];
+
+      const adjusted = applyInFlightUtxoAdjustments(
+        [ownUtxo, ownUtxoAt(5), ownUtxoAt(6), untouched],
+        [OWN_ADDRESS, OWN_ADDRESS_2],
+        [inFlightTransactionOf({ serializedTx, chainId }).effects],
+      );
+
+      expect(adjusted.map(([{ txId: id, index }]) => `${id}#${index}`)).toEqual(
+        [`${OTHER_TX_ID}#9`, `${txId}#1`, `${payingId}#0`, `${spendingId}#0`],
+      );
+    });
+
+    it('bounds the entry by the earliest validity bound any level sets', () => {
+      const boundOf = (validityInterval?: Cardano.ValidityInterval) =>
+        inFlightTransactionOf({
+          serializedTx: batchTx({ validityInterval }),
+          chainId,
+        }).invalidHereafter;
+
+      expect(boundOf()).toBe(4_000);
+      expect(boundOf({ invalidHereafter: Cardano.Slot(9_000) })).toBe(4_000);
+      expect(boundOf({ invalidHereafter: Cardano.Slot(1_000) })).toBe(1_000);
+    });
+
+    it('records only the collateral of a batch flagged isValid false', () => {
+      const serializedTx = batchTx({ collaterals, collateralReturn }, false);
+      const txId = txIdOf(serializedTx);
+
+      expect(inFlightTransactionOf({ serializedTx, chainId }).effects).toEqual({
+        consumedInputs: collaterals,
+        producedOutputs: [[{ txId, index: 2 }, collateralReturn]],
+      });
+    });
+  });
+
+  it('leaves direct deposits out when the transaction makes none', () => {
+    expect(
+      inFlightTransactionOf({ serializedTx: spendTx(), chainId }).effects,
+    ).not.toHaveProperty('directDeposits');
   });
 });
 

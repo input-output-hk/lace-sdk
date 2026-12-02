@@ -54,7 +54,15 @@ const certificateKeyHashes = (certificate: Cardano.Certificate): string[] => {
 };
 
 /** Key-hash obligations the body states on its own, own or foreign. */
-export const bodyKeyHashObligations = (body: Cardano.TxBody): string[] => [
+export const bodyKeyHashObligations = (
+  body: Pick<
+    Cardano.TxBody,
+    | 'certificates'
+    | 'requiredExtraSignatures'
+    | 'votingProcedures'
+    | 'withdrawals'
+  >,
+): string[] => [
   ...(body.requiredExtraSignatures ?? []),
   ...(body.withdrawals ?? []).flatMap(({ stakeAddress }) =>
     keyHashOf(

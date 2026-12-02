@@ -90,6 +90,20 @@ export class MalformedGuardDatumError extends Error {
 }
 
 /**
+ * The execution units the redeemers of a transaction are seeded with, in
+ * total, before balancing, so the fee balancing prices covers script
+ * execution. The evaluator replaces the seeds with the measured units after
+ * balancing, before the script data hash is computed. The figure is the
+ * Plutus V3 mainnet maximum per transaction, which no valid transaction
+ * exceeds: it only inflates the fee priced before balancing, which is
+ * corrected after evaluation.
+ */
+export const SEED_EX_UNITS: Cardano.ExUnits = {
+  memory: 14_000_000,
+  steps: 10_000_000_000,
+};
+
+/**
  * The redeemers a builder holds, keyed by what they authorize, with the
  * certificates and guards whose order gives their redeemers an index.
  */

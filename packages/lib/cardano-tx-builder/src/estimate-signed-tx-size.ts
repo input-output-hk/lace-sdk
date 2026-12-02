@@ -45,3 +45,29 @@ export const estimateSignedTxSize = (
   // CBOR hex is even-length, two hex chars per byte.
   return signed.toCbor().length / 2;
 };
+
+/**
+ * The bytes `count` more vkey witnesses add to a witness set, next to the
+ * ones it already carries. Both sizes are measured in the same encoding, so
+ * the difference holds whatever encoding the witness set was written in.
+ *
+ * @param witness - The witness set the witnesses are added to.
+ * @param count - How many vkey witnesses are added.
+ * @returns The bytes the added witnesses take.
+ */
+export const addedVkeyWitnessesSize = (
+  witness: Cardano.Witness,
+  count: number,
+): number => {
+  if (count === 0) return 0;
+  const sizeWith = (signatures: Cardano.Signatures): number =>
+    Serialization.TransactionWitnessSet.fromCore({
+      ...witness,
+      signatures,
+    }).toCbor().length / 2;
+  const signatures: Cardano.Signatures = new Map(witness.signatures);
+  for (let index = 0; index < count; index++) {
+    signatures.set(dummyVkey(index), DUMMY_SIGNATURE);
+  }
+  return sizeWith(signatures) - sizeWith(witness.signatures);
+};

@@ -1,9 +1,4 @@
-import {
-  Cardano,
-  Serialization,
-  coalesceValueQuantities,
-  setInConwayEra,
-} from '@lace-lib/cardano-core';
+import { Cardano, Serialization, setInConwayEra } from '@lace-lib/cardano-core';
 import { dummyLogger } from 'ts-log';
 
 import {
@@ -17,8 +12,13 @@ import {
   isZeroValue,
   type CollateralBodyFields,
 } from './balancing';
-import { executionUnitsFee } from './exact-fees';
-import { batchScriptUsage, minAdaRequired } from './fees';
+import {
+  buildCollateralFields,
+  collateralCoverageTarget,
+  collateralFieldsForFee,
+  selectCollateralInputs,
+} from './collateral';
+import { batchScriptUsage } from './fees';
 import { LargeFirstCoinSelector } from './input-selection/LargeFirstCoinSelector';
 import { RoundRobinRandomCoinSelector } from './input-selection/RoundRobinRandomCoinSelector';
 import { MAX_U64 } from './output-limits';
@@ -40,13 +40,14 @@ import {
   scriptDataLanguages,
   scriptHashes,
   scriptPurposes,
+  SEED_EX_UNITS,
   utxoRefKey,
 } from './redeemers';
+import { missingReferenceScriptTiers } from './reference-scripts';
 import {
-  missingReferenceScriptTiers,
-  referenceScriptFee,
-} from './reference-scripts';
-import { computeConwayScriptDataHash } from './script-data-hash';
+  computeConwayScriptDataHash,
+  DUMMY_SCRIPT_INTEGRITY_HASH,
+} from './script-data-hash';
 import { auxiliaryDataHash, serializeTransaction } from './serialization';
 import {
   findUtxo,
@@ -135,50 +136,13 @@ export interface PlutusContext {
   executionUnitsEstimate?: Cardano.ExUnits;
 }
 
-/**
- * Per-TX ex-units budget used to SEED the witness before balancing — split
- * across redeemers by `seedRedeemers` — so the balancer's `minFee` prices
- * script execution, unless the {@link PlutusContext} gives an estimate. The
- * injected evaluator replaces the seeds with concrete budgets after
- * balancing, before the script-data-hash is computed. A generous figure (the
- * Plutus V3 mainnet per-tx max) is safe here: it only inflates the
- * pre-balance fee estimate, which the evaluator corrects.
- */
-const SEED_EX_UNITS: Cardano.ExUnits = {
-  memory: 14_000_000,
-  steps: 10_000_000_000,
-};
-
-/**
- * 32-byte zero placeholder for `scriptDataHash` written into the tx body
- * before balancing starts, so that `minFee` accounts for the 35-byte CBOR
- * field during fee estimation. Replaced by the real hash in finalizePlutusTx.
- */
-const DUMMY_SCRIPT_INTEGRITY_HASH = '0'.repeat(64) as Crypto.Hash32ByteBase16;
-
 /** The reference of a UTxO, as a collateral input lists it. */
 const toTxIn = ([{ txId, index }]: Cardano.Utxo): Cardano.TxIn => ({
   txId,
   index,
 });
 
-/**
- * Fallback collateral amount (5 ADA), used when the fee or the
- * collateralPercentage protocol parameter is 0 and the proportional
- * `ceil(fee * collateralPercentage / 100)` cannot be derived.
- */
-const COLLATERAL_COVERAGE_TARGET = 5_000_000n;
-
-/**
- * Thrown when the available collateral UTxOs cannot fund the required
- * collateral and still leave a return output that meets the min-ADA rule.
- */
-export class InsufficientCollateralError extends Error {
-  public constructor(message: string) {
-    super(message);
-    this.name = 'InsufficientCollateralError';
-  }
-}
+export { InsufficientCollateralError } from './collateral';
 
 export {
   ExtraneousRedeemerError,
@@ -1903,166 +1867,55 @@ export class TransactionBuilder {
   }
 
   /**
-   * Lovelace the collateral reservation must cover so finalisation never fails
-   * on an under-sized pick.
-   *
-   * Collateral is reserved before balancing so the fee prices it, but the
-   * amount the ledger requires is `ceil(fee * collateralPercentage / 100)`,
-   * derived from the post-evaluation fee. The reservation must therefore cover
-   * the worst-case fee the balancer could price,
-   * `ceil(maxFee * collateralPercentage / 100)`, because the fee is only
-   * corrected downward from there. Finalisation then reselects, from the
-   * reservation only, the collateral the evaluated fee needs, so it never
-   * ships more collateral inputs than the fee was priced with.
-   *
-   * `maxFee = maxSizeFee + maxScriptFee + referenceScriptFee`:
-   * - the size component is `minFeeConstant + minFeeCoefficient * maxTxSize`;
-   * - the script component prices the seed execution units (the per-tx max
-   *   ex-units, or the caller's estimate, which is exactly the TOTAL
-   *   {@link seedRedeemers} seeds regardless of redeemer count, so this
-   *   matches the fee the balancer prices);
-   * - the reference-script component prices the scripts the reference inputs
-   *   and the inputs added with `addInput` carry, which are fixed before
-   *   balancing.
-   *
-   * The ledger prices the batch together, so the script component also
-   * prices the final execution units of the sub transactions' redeemers, and
-   * the reference-script component the scripts each sub transaction's spent
-   * and reference inputs carry.
-   *
-   * `minFee` also charges reference scripts carried by inputs coin selection
-   * picks. The bound leaves those out, since balancing chooses them after
-   * collateral is reserved; it holds while no selected input carries one.
-   *
-   * A blunt 5-ADA floor here would over-reserve: on a wallet with few cover
-   * UTxOs it forces a whole large UTxO to be locked as collateral (its excess
-   * over the floor falls below a return output's min-ADA, so a second UTxO is
-   * grabbed), starving the tx of funding inputs (LW-15113). `COLLATERAL_COVERAGE_TARGET`
-   * is kept only for the `collateralPercentage === 0` case, mirroring
-   * `finalizePlutusTx`'s collateral derivation.
+   * Lovelace the collateral reservation must cover (see
+   * {@link collateralCoverageTarget}): the collateral of the worst-case fee
+   * balancing could price, with the redeemers at the seed execution units
+   * (see {@link seedExecutionUnits}).
    */
   private collateralCoverageTarget(): bigint {
-    const pct = BigInt(this.params.collateralPercentage);
-    if (pct === 0n) return COLLATERAL_COVERAGE_TARGET;
-    const maxSizeFee =
-      BigInt(this.params.minFeeConstant) +
-      BigInt(this.params.minFeeCoefficient) * BigInt(this.params.maxTxSize);
-    // 0 when prices are missing/zero; the target is then size-proportional,
-    // which still upper-bounds the (zero-script) fee's proportional collateral.
-    const seed = this.hasRedeemers()
-      ? this.seedExecutionUnits()
-      : { memory: 0, steps: 0 };
-    const batch = batchScriptUsage(
-      {
-        inputs: this.preSelectedUtxos.map(toTxIn),
-        referenceInputs: this.referenceUtxos.map(toTxIn),
-      },
-      [...this.preSelectedUtxos, ...this.referenceUtxos, ...this.batchUtxos()],
-      this.subTransactions,
-    );
-    const maxScriptFee = executionUnitsFee(
-      {
-        memory: seed.memory + batch.executionUnits.memory,
-        steps: seed.steps + batch.executionUnits.steps,
-      },
-      this.params.prices ?? { memory: 0, steps: 0 },
-    );
-    const referenceFee = referenceScriptFee(
-      batch.referenceScriptSize,
-      this.params,
-    );
-    return ((maxSizeFee + maxScriptFee + referenceFee) * pct + 99n) / 100n;
+    return collateralCoverageTarget({
+      protocolParameters: this.params,
+      seedExecutionUnits: this.hasRedeemers()
+        ? this.seedExecutionUnits()
+        : { memory: 0, steps: 0 },
+      spentUtxos: this.preSelectedUtxos,
+      referenceUtxos: this.referenceUtxos,
+      batchUtxos: this.batchUtxos(),
+      subTransactions: this.subTransactions,
+    });
   }
 
   /**
-   * Selects collateral inputs largest-first from `collateralUtxos`, as the
-   * cardano-c transaction builder does (see {@link pickCollateral}),
-   * combining at most `maxCollateralInputs`.
+   * Selects collateral inputs largest-first from `collateralUtxos` (see
+   * {@link selectCollateralInputs}), leaving out the UTxOs the sub
+   * transactions spend or reference.
    *
-   * When no selection within that limit leaves a valid return, an ADA-only
-   * selection that covers the amount is still accepted and its remainder is
-   * absorbed into total collateral, unless an execution estimate prices the
-   * fee, which leaves no room for a return that appears after evaluation.
-   * Native assets can leave the collateral inputs only through the return, so
-   * a selection carrying them always needs a valid one.
+   * An ADA-only selection whose remainder cannot fund a return is accepted
+   * and its remainder absorbed into total collateral, unless an execution
+   * estimate prices the fee, which leaves no room for a return that appears
+   * after evaluation.
    *
    * @param coverAmount - Lovelace the selected collateral must cover.
    * @returns The selected collateral UTxOs.
    * @throws `InsufficientCollateralError` When the pool cannot fund a valid return.
    */
   private selectCollateralInputs(coverAmount: bigint): Cardano.Utxo[] {
-    const maxInputs = this.params.maxCollateralInputs;
-    const sorted = [...this.withoutBatchUtxos(this.collateralUtxos)].sort(
-      (a, b) => {
-        const diff = (b[1].value.coins ?? 0n) - (a[1].value.coins ?? 0n);
-        return diff > 0n ? 1 : diff < 0n ? -1 : 0;
+    return selectCollateralInputs(
+      this.withoutBatchUtxos(this.collateralUtxos),
+      coverAmount,
+      {
+        returnAddress: this.collateralReturnAddress as Cardano.PaymentAddress,
+        protocolParameters: this.params,
+        shouldAbsorbRemainder:
+          this.plutusContext?.executionUnitsEstimate === undefined,
       },
     );
-    const { selected, absorbable } = this.pickCollateral(
-      sorted.slice(0, maxInputs),
-      coverAmount,
-    );
-    if (selected) return selected;
-    if (
-      absorbable &&
-      this.plutusContext?.executionUnitsEstimate === undefined
-    ) {
-      return absorbable;
-    }
-
-    throw new InsufficientCollateralError(
-      `Collateral UTxOs cannot cover ${coverAmount} lovelace plus a valid return output (max ${maxInputs} inputs)`,
-    );
   }
 
   /**
-   * Picks the shortest prefix of `candidates`, in their order, that covers
-   * `coverAmount` and leaves either nothing or a return output that meets the
-   * min-ADA rule: the largest UTxOs until they cover the amount, then the
-   * next largest while the return would fall below min-ADA.
-   *
-   * @param candidates - Collateral UTxOs, largest first.
-   * @param coverAmount - Lovelace the collateral must cover.
-   * @returns The `selected` prefix, or none when no prefix leaves a valid
-   *   return, and the shortest ADA-only prefix that covers the amount as
-   *   `absorbable`, whose remainder total collateral may absorb.
-   */
-  private pickCollateral(
-    candidates: Cardano.Utxo[],
-    coverAmount: bigint,
-  ): { selected?: Cardano.Utxo[]; absorbable?: Cardano.Utxo[] } {
-    const returnAddress = this
-      .collateralReturnAddress as Cardano.PaymentAddress;
-    let absorbable: Cardano.Utxo[] | undefined;
-    for (let count = 1; count <= candidates.length; count++) {
-      const prefix = candidates.slice(0, count);
-      const total = coalesceValueQuantities(prefix.map(([, out]) => out.value));
-      if (total.coins < coverAmount) continue;
-
-      const returnCoin = total.coins - coverAmount;
-      const hasAssets = (total.assets?.size ?? 0) > 0;
-      if (returnCoin === 0n && !hasAssets) return { selected: prefix };
-
-      const minReturn = minAdaRequired(
-        {
-          address: returnAddress,
-          value: { coins: returnCoin, assets: total.assets },
-        },
-        BigInt(this.params.coinsPerUtxoByte),
-      );
-      if (returnCoin >= minReturn) return { selected: prefix };
-      if (!hasAssets && absorbable === undefined) absorbable = prefix;
-    }
-    return { absorbable };
-  }
-
-  /**
-   * Computes `totalCollateral` and (when there is a remainder or native assets)
-   * `collateralReturn` for a given collateral amount drawn from the
-   * `collateral` inputs. The return carries every native asset on them and
-   * must meet the min-ADA rule. Called pre-balancing with the coverage target
-   * so the fee prices the collateral fields, and again in finalization with
-   * the fee-derived amount.
+   * Computes `totalCollateral` and, when there is a remainder or native
+   * assets, `collateralReturn` for the coverage target, so the fee prices
+   * the collateral fields before balancing (see {@link buildCollateralFields}).
    *
    * @throws `InsufficientCollateralError` When the inputs cannot fund the
    *   amount plus a valid return output.
@@ -2071,49 +1924,10 @@ export class TransactionBuilder {
     collateral: Cardano.Utxo[],
     amount: Cardano.Lovelace,
   ): { totalCollateral: Cardano.Lovelace; collateralReturn?: Cardano.TxOut } {
-    const returnAddress = this
-      .collateralReturnAddress as Cardano.PaymentAddress;
-    const collateralValue = coalesceValueQuantities(
-      collateral.map(([, out]) => out.value),
-    );
-    const returnCoin = collateralValue.coins - amount;
-    if (returnCoin < 0n) {
-      throw new InsufficientCollateralError(
-        `Collateral inputs hold ${collateralValue.coins} lovelace but the required collateral is ${amount}`,
-      );
-    }
-    const hasAssets = (collateralValue.assets?.size ?? 0) > 0;
-    if (returnCoin === 0n && !hasAssets) {
-      return { totalCollateral: amount };
-    }
-    const returnValue: Cardano.Value = { coins: returnCoin };
-    if (hasAssets) returnValue.assets = collateralValue.assets;
-    const collateralReturn: Cardano.TxOut = {
-      address: returnAddress,
-      value: returnValue,
-    };
-    const minReturn = minAdaRequired(
-      collateralReturn,
-      BigInt(this.params.coinsPerUtxoByte),
-    );
-    if (returnCoin < minReturn) {
-      if (hasAssets) {
-        // Native assets can only leave the collateral inputs through a return
-        // output, so a return that cannot meet min-ADA is unrecoverable.
-        throw new InsufficientCollateralError(
-          `Collateral return needs ${minReturn} lovelace but only ${returnCoin} is available`,
-        );
-      }
-      // Over-declare instead of failing: the ledger checks only
-      // `totalCollateral === inputs - return` plus `>= ceil(fee * pct / 100)`,
-      // and both hold when the whole reservation is declared with no return.
-      // The alternative is a hard failure, because a dust remainder cannot ship
-      // as an output — and the first pricing pass reaches here on ANY
-      // exact-cover reservation, whose remainder is only
-      // `minFeeCoefficient * pct% * (maxTxSize - txSize)` (LW-15113).
-      return { totalCollateral: collateralValue.coins };
-    }
-    return { totalCollateral: amount, collateralReturn };
+    return buildCollateralFields(collateral, amount, {
+      returnAddress: this.collateralReturnAddress as Cardano.PaymentAddress,
+      protocolParameters: this.params,
+    });
   }
 
   /**
@@ -2220,32 +2034,16 @@ export class TransactionBuilder {
       ...this.batchUtxos(),
     ];
 
-    // The ledger requires `ceil(fee * collateralPercentage / 100)` collateral,
-    // but collateral was reserved before balancing against the (larger)
-    // coverage target. Reselect the collateral inputs from the reservation and
-    // re-derive their fields per candidate fee so the fee correction prices
-    // the fee over the exact collateral that ships (see
-    // correctFeeAfterEvaluation). When no part of the reservation leaves a
-    // valid return, the whole reservation ships and absorbs the remainder.
-    const pct = BigInt(this.params.collateralPercentage);
+    const { collateralReturnAddress } = this;
     const deriveCollateralFields = (
       fee: Cardano.Lovelace,
-    ): CollateralBodyFields => {
-      if (reservedCollateral.length === 0 || !this.collateralReturnAddress) {
-        return {};
-      }
-      const amount =
-        pct === 0n || fee === 0n
-          ? COLLATERAL_COVERAGE_TARGET
-          : (fee * pct + 99n) / 100n;
-      const collateral =
-        this.pickCollateral(reservedCollateral, amount).selected ??
-        reservedCollateral;
-      return {
-        collaterals: collateral.map(toTxIn),
-        ...this.buildCollateralFields(collateral, amount),
-      };
-    };
+    ): CollateralBodyFields =>
+      collateralReturnAddress
+        ? collateralFieldsForFee(fee, reservedCollateral, {
+            returnAddress: collateralReturnAddress,
+            protocolParameters: this.params,
+          })
+        : {};
 
     const {
       outputs: correctedOutputs,

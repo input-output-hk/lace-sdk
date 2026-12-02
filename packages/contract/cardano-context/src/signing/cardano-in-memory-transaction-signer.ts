@@ -1,14 +1,18 @@
 import { AuthenticationCancelledError } from '@lace-contract/signer';
 import { Serialization } from '@lace-lib/cardano-core';
+import { HexBlob } from '@lace-lib/cardano-util';
 import { HexBytes } from '@lace-lib/util';
-import { from, switchMap, throwError } from 'rxjs';
+import { defer, from, switchMap, throwError } from 'rxjs';
 
 import { applyVkeyWitnesses } from './apply-vkey-witnesses';
+import { SubTransactionSigningNotSupportedError } from './sub-transaction-signer';
 
 import type {
   CardanoKeyAgent,
   CardanoSignRequest,
   CardanoSignResult,
+  CardanoSignSubTransactionsRequest,
+  CardanoSubTransactionWitnesses,
   CardanoTransactionSigner,
 } from './types';
 import type { SignerAuth } from '@lace-contract/signer';
@@ -37,8 +41,8 @@ export interface CardanoInMemoryTransactionSignerProps {
 }
 
 /**
- * Signs Cardano transactions with an in-memory key agent provided per call by
- * the caller-supplied {@link WithCardanoKeyAgent$}.
+ * Signs Cardano transactions and subtransactions with an in-memory key agent
+ * provided per call by the caller-supplied {@link WithCardanoKeyAgent$}.
  */
 export class CardanoInMemoryTransactionSigner
   implements CardanoTransactionSigner
@@ -50,14 +54,66 @@ export class CardanoInMemoryTransactionSigner
   }
 
   public sign(request: CardanoSignRequest): Observable<CardanoSignResult> {
+    return this.#withAuthenticatedKeyAgent$(async keyAgent =>
+      this.#signTransaction(keyAgent, request.serializedTx),
+    );
+  }
+
+  /**
+   * Witnesses each subtransaction with the own keys its body and native
+   * scripts need. Every entry is decoded before the user is asked to
+   * authenticate, so a request with a malformed entry neither prompts nor
+   * unlocks the key, and signs nothing. A subtransaction body carries no fee
+   * and no collateral, and the decoder refuses one that does, so an ordinary
+   * transaction is never signed through this path.
+   */
+  public signSubTransactions({
+    serializedSubTransactions,
+  }: CardanoSignSubTransactionsRequest): Observable<CardanoSubTransactionWitnesses> {
+    return defer(() => {
+      const subTransactions = serializedSubTransactions.map(serialized =>
+        Serialization.SubTransaction.fromCbor(HexBlob(serialized)),
+      );
+      return this.#withAuthenticatedKeyAgent$(async keyAgent =>
+        this.#signSubTransactions(keyAgent, subTransactions),
+      );
+    });
+  }
+
+  /** The witnesses of each decoded subtransaction, keyed by its id. */
+  async #signSubTransactions(
+    keyAgent: CardanoKeyAgent,
+    subTransactions: readonly Serialization.SubTransaction[],
+  ): Promise<CardanoSubTransactionWitnesses> {
+    if (!keyAgent.signSubTransaction)
+      throw new SubTransactionSigningNotSupportedError();
+    const witnesses = new Map<Cardano.TransactionId, Cardano.Signatures>();
+    for (const subTransaction of subTransactions) {
+      witnesses.set(
+        subTransaction.getId(),
+        await keyAgent.signSubTransaction(subTransaction, {
+          knownAddresses: this.#props.knownAddresses,
+          utxo: this.#props.utxo,
+        }),
+      );
+    }
+    return witnesses;
+  }
+
+  /**
+   * Authenticates the user once, then runs `use` with the key agent inside
+   * the provider's window. Fails with {@link AuthenticationCancelledError}
+   * when the user does not confirm.
+   */
+  #withAuthenticatedKeyAgent$<T>(
+    use: (keyAgent: CardanoKeyAgent) => Promise<T>,
+  ): Observable<T> {
     return this.#props.auth.authenticate().pipe(
       switchMap(confirmed => {
         if (!confirmed) {
           return throwError(() => new AuthenticationCancelledError());
         }
-        return this.#props.withKeyAgent$(keyAgent =>
-          from(this.#signTransaction(keyAgent, request.serializedTx)),
-        );
+        return this.#props.withKeyAgent$(keyAgent => from(use(keyAgent)));
       }),
     );
   }
