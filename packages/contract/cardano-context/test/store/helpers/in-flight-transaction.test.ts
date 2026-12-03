@@ -11,7 +11,10 @@ import {
   inFlightTransactionOf,
   pendingActivityOf,
 } from '../../../src/store/helpers/in-flight-transaction';
-import { CardanoPaymentAddress } from '../../../src/types';
+import {
+  CardanoPaymentAddress,
+  CardanoRewardAccount,
+} from '../../../src/types';
 
 import type { CardanoCustodyActivityMetadata } from '../../../src/custody/pending-operation';
 
@@ -429,10 +432,12 @@ describe('pendingActivityOf', () => {
     {
       accountAddresses = [OWN_ADDRESS, OWN_ADDRESS_2],
       accountUtxos = [ownUtxo],
+      rewardAccount,
       custody,
     }: {
       accountAddresses?: CardanoPaymentAddress[];
       accountUtxos?: Cardano.Utxo[];
+      rewardAccount?: Cardano.RewardAccount;
       custody?: CardanoCustodyActivityMetadata;
     } = {},
   ) =>
@@ -442,6 +447,9 @@ describe('pendingActivityOf', () => {
       accountAddresses,
       accountUtxos,
       timestamp: Timestamp(42),
+      ...(rewardAccount && {
+        rewardAccount: CardanoRewardAccount(rewardAccount),
+      }),
       ...(custody && { custody }),
     });
 
@@ -506,6 +514,150 @@ describe('pendingActivityOf', () => {
       expect(
         rowOf(failing, { accountAddresses: [OWN_ADDRESS_2], accountUtxos: [] }),
       ).toBeUndefined();
+    });
+  });
+
+  describe('with the reward account of the account', () => {
+    const FEE = 200_000n;
+    const DEPOSIT = 2_000_000n;
+    const WITHDRAWAL = 3_000_000n;
+    const lovelace = (amount: bigint) => [
+      { tokenId: TokenId('lovelace'), amount: BigNumber(amount) },
+    ];
+
+    /** Spends the own input into own change and a deposit into `stakeAddress`. */
+    const depositTx = (stakeAddress: Cardano.RewardAccount) =>
+      buildTxCbor({
+        inputs: [{ txId: PREV_TX_ID, index: 0 }],
+        outputs: [output(OWN_ADDRESS, 10_000_000n - DEPOSIT - FEE)],
+        directDeposits: [{ stakeAddress, quantity: DEPOSIT }],
+        fee: FEE,
+      });
+
+    /** Spends the own input and the rewards of `stakeAddress` into own change. */
+    const withdrawalTx = (stakeAddress: Cardano.RewardAccount) =>
+      buildTxCbor({
+        inputs: [{ txId: PREV_TX_ID, index: 0 }],
+        outputs: [output(OWN_ADDRESS, 10_000_000n + WITHDRAWAL - FEE)],
+        withdrawals: [{ stakeAddress, quantity: WITHDRAWAL }],
+        fee: FEE,
+      });
+
+    /** Touches neither an own input nor an own address. */
+    const foreignTx = (body: Partial<Cardano.TxBody>) =>
+      buildTxCbor({
+        inputs: [{ txId: OTHER_TX_ID, index: 1 }],
+        outputs: [output(FOREIGN_ADDRESS, 1_000_000n)],
+        fee: FEE,
+        ...body,
+      });
+
+    it('shows only the fee for a deposit into the own reward account that own inputs fund', () => {
+      expect(
+        rowOf(depositTx(REWARD_ACCOUNT), { rewardAccount: REWARD_ACCOUNT })
+          ?.tokenBalanceChanges,
+      ).toEqual(lovelace(-FEE));
+    });
+
+    it('shows a deposit into a foreign reward account as leaving the account', () => {
+      expect(
+        rowOf(depositTx(OTHER_REWARD_ACCOUNT), {
+          rewardAccount: REWARD_ACCOUNT,
+        })?.tokenBalanceChanges,
+      ).toEqual(lovelace(-(DEPOSIT + FEE)));
+    });
+
+    it('shows only the fee for a withdrawal from the own reward account', () => {
+      expect(
+        rowOf(withdrawalTx(REWARD_ACCOUNT), { rewardAccount: REWARD_ACCOUNT })
+          ?.tokenBalanceChanges,
+      ).toEqual(lovelace(-FEE));
+    });
+
+    it('leaves the row as it is for a withdrawal from and a deposit into another reward account', () => {
+      const serializedTx = spendTx({
+        directDeposits: [
+          { stakeAddress: OTHER_REWARD_ACCOUNT, quantity: DEPOSIT },
+        ],
+        withdrawals: [
+          { stakeAddress: OTHER_REWARD_ACCOUNT, quantity: WITHDRAWAL },
+        ],
+      });
+
+      expect(
+        rowOf(serializedTx, { rewardAccount: REWARD_ACCOUNT })
+          ?.tokenBalanceChanges,
+      ).toEqual(rowOf(spendTx())?.tokenBalanceChanges);
+    });
+
+    it('counts neither a deposit nor a withdrawal without a reward account', () => {
+      expect(rowOf(depositTx(REWARD_ACCOUNT))?.tokenBalanceChanges).toEqual(
+        lovelace(-(DEPOSIT + FEE)),
+      );
+      expect(rowOf(withdrawalTx(REWARD_ACCOUNT))?.tokenBalanceChanges).toEqual(
+        lovelace(WITHDRAWAL - FEE),
+      );
+    });
+
+    it('counts the deposits and withdrawals of every level of a batch', () => {
+      const depositing: Cardano.SubTransaction = {
+        body: {
+          inputs: [{ txId: OTHER_TX_ID, index: 5 }],
+          outputs: [output(FOREIGN_ADDRESS, 1_000_000n)],
+          directDeposits: [{ stakeAddress: REWARD_ACCOUNT, quantity: DEPOSIT }],
+        },
+        witness: { signatures: new Map() },
+      };
+      const serializedTx = spendTx({
+        subTransactions: [depositing],
+        withdrawals: [{ stakeAddress: REWARD_ACCOUNT, quantity: WITHDRAWAL }],
+      });
+
+      expect(
+        rowOf(serializedTx, { rewardAccount: REWARD_ACCOUNT })
+          ?.tokenBalanceChanges,
+      ).toEqual(lovelace(-3_200_000n + DEPOSIT - WITHDRAWAL));
+    });
+
+    it('gives no row to an account only a deposit into its reward account touches', () => {
+      const serializedTx = foreignTx({
+        directDeposits: [{ stakeAddress: REWARD_ACCOUNT, quantity: DEPOSIT }],
+      });
+
+      expect(
+        rowOf(serializedTx, { rewardAccount: REWARD_ACCOUNT }),
+      ).toBeUndefined();
+      expect(rowOf(serializedTx)).toBeUndefined();
+    });
+
+    it('gives no row to an account only a withdrawal from its reward account touches', () => {
+      const serializedTx = foreignTx({
+        withdrawals: [{ stakeAddress: REWARD_ACCOUNT, quantity: WITHDRAWAL }],
+      });
+
+      expect(
+        rowOf(serializedTx, { rewardAccount: REWARD_ACCOUNT }),
+      ).toBeUndefined();
+      expect(rowOf(serializedTx)).toBeUndefined();
+    });
+
+    it('counts neither for a transaction flagged isValid false, which applies only its collateral', () => {
+      const failing = spendTx(
+        {
+          collaterals,
+          collateralReturn,
+          directDeposits: [{ stakeAddress: REWARD_ACCOUNT, quantity: DEPOSIT }],
+          withdrawals: [{ stakeAddress: REWARD_ACCOUNT, quantity: WITHDRAWAL }],
+        },
+        false,
+      );
+
+      expect(
+        rowOf(failing, {
+          accountUtxos: [ownUtxo, ownCollateralUtxo],
+          rewardAccount: REWARD_ACCOUNT,
+        })?.tokenBalanceChanges,
+      ).toEqual(lovelace(-300_000n));
     });
   });
 

@@ -5,7 +5,7 @@ import { inspectCardanoTxEffects } from '../../inspect-cardano-tx-effects';
 import { inFlightEffectsOf, pendingActivityOf } from './in-flight-transaction';
 
 import type { PendingActivityExtensionProps } from '../../extensions';
-import type { CardanoPaymentAddress } from '../../types';
+import type { CardanoPaymentAddress, CardanoRewardAccount } from '../../types';
 import type { Activity } from '@lace-contract/activities';
 import type { AccountId } from '@lace-contract/wallet-repo';
 import type { Cardano } from '@lace-lib/cardano-core';
@@ -16,6 +16,12 @@ type DerivePendingActivityFromCborParams = PendingActivityExtensionProps & {
   accountId: AccountId;
   accountAddresses: readonly CardanoPaymentAddress[];
   accountUtxos: readonly Cardano.Utxo[];
+  /**
+   * The account's reward account. When given, the row counts the direct
+   * deposits into it and the withdrawals from it, as its confirmed activity
+   * does.
+   */
+  rewardAccount?: CardanoRewardAccount;
 };
 
 /**

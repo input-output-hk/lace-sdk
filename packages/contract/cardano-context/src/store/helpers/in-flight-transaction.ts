@@ -15,6 +15,7 @@ import type { CardanoTxEffects } from '../../inspect-cardano-tx-effects';
 import type {
   CardanoInFlightEffects,
   CardanoPaymentAddress,
+  CardanoRewardAccount,
 } from '../../types';
 import type { CardanoTxId } from '../../value-objects';
 import type { DecodedInFlightTransaction } from '../slice';
@@ -107,6 +108,26 @@ const addValue = (
   }
 };
 
+/**
+ * The lovelace the staking movements of a transaction add to the total funds
+ * of the account that holds `rewardAccount`: the direct deposits into it minus
+ * the withdrawals from it, at every level of a batch. Zero without a
+ * `rewardAccount`.
+ */
+export const ownStakingNetOf = (
+  {
+    withdrawals = [],
+    directDeposits = [],
+  }: Pick<CardanoInFlightEffects, 'directDeposits' | 'withdrawals'>,
+  rewardAccount: CardanoRewardAccount | undefined,
+): bigint => {
+  const ownQuantity = (movements: Cardano.Withdrawal[]) =>
+    movements
+      .filter(({ stakeAddress }) => String(stakeAddress) === rewardAccount)
+      .reduce((total, { quantity }) => total + quantity, 0n);
+  return ownQuantity(directDeposits) - ownQuantity(withdrawals);
+};
+
 type PendingActivityOfParams = PendingActivityExtensionProps & {
   txId: Cardano.TransactionId;
   effects: CardanoInFlightEffects;
@@ -114,6 +135,11 @@ type PendingActivityOfParams = PendingActivityExtensionProps & {
   accountAddresses: readonly CardanoPaymentAddress[];
   /** The account's UTxOs to resolve inputs against: pass its widest own set. */
   accountUtxos: readonly Cardano.Utxo[];
+  /**
+   * The account's reward account, the one its confirmed activities are mapped
+   * with. Without it the row counts no withdrawal and no direct deposit.
+   */
+  rewardAccount?: CardanoRewardAccount;
   timestamp: Timestamp;
 };
 
@@ -125,19 +151,29 @@ type PendingActivityOfParams = PendingActivityExtensionProps & {
  *
  * The balance change is the own outputs minus the own inputs per token,
  * leaving out zero nets and the tokens that only mark an account's own UTxOs
- * (`isOwnAccountToken`). The row carries no in-flight effects: the in-flight
- * store holds the spend, so `blockchainSpecific` is set only for the feature
- * metadata the extension props add, and absent otherwise.
+ * (`isOwnAccountToken`). With a `rewardAccount` the lovelace change is the one
+ * the confirmed activity shows (`computeOwnNetCoins`), a change in the
+ * account's total funds: the direct deposits into the reward account are
+ * added and the withdrawals from it subtracted, at every level of a batch.
+ * Withdrawn rewards move between two of the account's own buckets and are
+ * not a gain, and coin deposited straight into the reward account is not a
+ * loss.
+ *
+ * The row carries no in-flight effects: the in-flight store holds the spend,
+ * so `blockchainSpecific` is set only for the feature metadata the extension
+ * props add, and absent otherwise.
  */
 export const pendingActivityOf = ({
   txId,
-  effects: { consumedInputs, producedOutputs },
+  effects,
   accountId,
   accountAddresses,
   accountUtxos,
+  rewardAccount,
   timestamp,
   ...extension
 }: PendingActivityOfParams): Activity | undefined => {
+  const { consumedInputs, producedOutputs } = effects;
   const ownAddresses = new Set<string>(accountAddresses);
   const ownUtxoByOutpoint = new Map(
     accountUtxos.map(utxo => [outpointKey(utxo[0]), utxo]),
@@ -154,6 +190,11 @@ export const pendingActivityOf = ({
   const netByTokenId = new Map<TokenId, bigint>();
   for (const [, output] of ownOutputs) addValue(netByTokenId, output.value, 1n);
   for (const [, output] of ownInputs) addValue(netByTokenId, output.value, -1n);
+  addValue(
+    netByTokenId,
+    { coins: ownStakingNetOf(effects, rewardAccount) },
+    1n,
+  );
 
   const isAccountToken = isOwnAccountToken(accountAddresses);
   const tokenBalanceChanges: Activity['tokenBalanceChanges'] = [...netByTokenId]

@@ -77,29 +77,64 @@ const outpointOf = ({
   index: number;
 }) => `${id}#${index}`;
 
-type TxSpec = {
+type LevelSpec = {
   inputs: Utxo[];
   outputs: ReturnType<typeof output>[];
-  fee: bigint;
   certificates?: Cardano.HydratedCertificate[];
   withdrawals?: Cardano.Withdrawal[];
+  directDeposits?: Cardano.Withdrawal[];
 };
+
+type TxSpec = LevelSpec & {
+  fee: bigint;
+  collaterals?: Utxo[];
+  inputSource?: Cardano.InputSource;
+  subTransactions?: (LevelSpec & { id: Cardano.TransactionId })[];
+};
+
+const levelsOf = (spec: TxSpec): LevelSpec[] => [
+  spec,
+  ...(spec.subTransactions ?? []),
+];
+
+const buildLevelBody = (level: LevelSpec) => ({
+  inputs: level.inputs.map(({ txId: id, index, address }) => ({
+    txId: id,
+    index,
+    address,
+  })),
+  outputs: level.outputs,
+  certificates: level.certificates ?? [],
+  withdrawals: level.withdrawals ?? [],
+  ...(level.directDeposits ? { directDeposits: level.directDeposits } : {}),
+});
 
 const buildTx = (spec: TxSpec) =>
   ({
     id: txId(9),
+    inputSource: spec.inputSource ?? Cardano.InputSource.inputs,
     body: {
-      inputs: spec.inputs.map(({ txId: id, index, address }) => ({
-        txId: id,
-        index,
-        address,
-      })),
-      outputs: spec.outputs,
+      ...buildLevelBody(spec),
       fee: spec.fee,
-      certificates: spec.certificates ?? [],
-      withdrawals: spec.withdrawals ?? [],
+      ...(spec.collaterals
+        ? {
+            collaterals: spec.collaterals.map(
+              ({ txId: id, index, address }) => ({ txId: id, index, address }),
+            ),
+          }
+        : {}),
       validityInterval: {},
+      ...(spec.subTransactions
+        ? {
+            subTransactions: spec.subTransactions.map(subTransaction => ({
+              id: subTransaction.id,
+              body: buildLevelBody(subTransaction),
+              witness: { signatures: new Map() },
+            })),
+          }
+        : {}),
     },
+    witness: { signatures: new Map() },
   } as unknown as Cardano.HydratedTx);
 
 type Faults = {
@@ -121,7 +156,12 @@ const faultyInputResolver = (
   spec: TxSpec,
   faults: Faults = {},
 ): Cardano.InputResolver => {
-  const known = new Map(spec.inputs.map(input => [outpointOf(input), input]));
+  const known = new Map(
+    [
+      ...levelsOf(spec).flatMap(level => level.inputs),
+      ...(spec.collaterals ?? []),
+    ].map(input => [outpointOf(input), input]),
+  );
   const refusedOnSweep = new Map<string, number | 'always'>();
   for (const input of faults.unresolvable ?? [])
     refusedOnSweep.set(outpointOf(input), 'always');
@@ -165,19 +205,25 @@ const trueNetCoins = (spec: TxSpec) => {
   const own = new Set<string>(OWN_ADDRESSES);
   const sum = (values: bigint[]) =>
     values.reduce((total, value) => total + value, 0n);
-  return (
+  const levels = levelsOf(spec);
+  const ownQuantity = (entries: Cardano.Withdrawal[]) =>
     sum(
-      spec.outputs
-        .filter(({ address }) => own.has(address))
-        .map(({ value }) => value.coins),
-    ) -
-    sum(
-      (spec.withdrawals ?? [])
+      entries
         .filter(({ stakeAddress }) => stakeAddress === REWARD_ACCOUNT)
         .map(({ quantity }) => quantity),
-    ) -
+    );
+  return (
     sum(
-      spec.inputs
+      levels
+        .flatMap(level => level.outputs)
+        .filter(({ address }) => own.has(address))
+        .map(({ value }) => value.coins),
+    ) +
+    ownQuantity(levels.flatMap(level => level.directDeposits ?? [])) -
+    ownQuantity(levels.flatMap(level => level.withdrawals ?? [])) -
+    sum(
+      levels
+        .flatMap(level => level.inputs)
         .filter(({ address }) => own.has(address))
         .map(({ value }) => value.coins),
     )
@@ -195,6 +241,7 @@ const run = async (spec: TxSpec, fault?: Faults) => {
       rewardAccount: REWARD_ACCOUNT,
       protocolParameters: PROTOCOL_PARAMETERS,
       txBody: tx.body,
+      inputSource: tx.inputSource,
       summary,
     }),
   };
@@ -512,5 +559,246 @@ describe('computeOwnNetCoins', () => {
     expect(summary.coins).toBe(ADA(4));
     expect(ownNetCoins).toBe(-ADA(46));
     expect(ownNetCoins).toBeGreaterThanOrEqual(truth);
+  });
+
+  it('reports the forfeited collateral alone for a transaction that failed phase-2 validation', async () => {
+    const { ownNetCoins, summary } = await run({
+      inputSource: Cardano.InputSource.collaterals,
+      inputs: [utxo(1, ADA(10), OWN_A)],
+      outputs: [output(ADA(9), FOREIGN)],
+      collaterals: [utxo(3, ADA(1), OWN_A)],
+      fee: ADA(1),
+    });
+
+    expect(summary.coins).toBe(-ADA(1));
+    expect(ownNetCoins).toBe(-ADA(1));
+  });
+
+  describe('a batch and direct deposits', () => {
+    it('reports coin deposited into the reward account by another party as a gain', async () => {
+      const { ownNetCoins, summary, truth } = await run({
+        inputs: [utxo(1, ADA(500), FOREIGN)],
+        outputs: [output(ADA(494), FOREIGN)],
+        directDeposits: [{ stakeAddress: REWARD_ACCOUNT, quantity: ADA(5) }],
+        fee: ADA(1),
+      });
+
+      expect(truth).toBe(ADA(5));
+      expect(summary.coins).toBe(truth);
+      expect(ownNetCoins).toBe(truth);
+    });
+
+    it('reports a deposit into the own reward account from own funds as the fee alone', async () => {
+      const { ownNetCoins, summary, truth } = await run({
+        inputs: [utxo(1, ADA(500), OWN_A)],
+        outputs: [output(ADA(494), OWN_A)],
+        directDeposits: [{ stakeAddress: REWARD_ACCOUNT, quantity: ADA(5) }],
+        fee: ADA(1),
+      });
+
+      expect(truth).toBe(-ADA(1));
+      expect(summary.coins).toBe(truth);
+      expect(ownNetCoins).toBe(truth);
+    });
+
+    it('reports a deposit into another reward account as a spend', async () => {
+      const { ownNetCoins, summary, truth } = await run({
+        inputs: [utxo(1, ADA(500), OWN_A)],
+        outputs: [output(ADA(494), OWN_A)],
+        directDeposits: [
+          { stakeAddress: FOREIGN_REWARD_ACCOUNT, quantity: ADA(5) },
+        ],
+        fee: ADA(1),
+      });
+
+      expect(truth).toBe(-ADA(6));
+      expect(summary.coins).toBe(truth);
+      expect(ownNetCoins).toBe(truth);
+    });
+
+    it('counts what a sub transaction spends and pays for the account', async () => {
+      const { ownNetCoins, summary, truth } = await run({
+        inputs: [utxo(1, ADA(10), FOREIGN)],
+        outputs: [output(ADA(9), FOREIGN)],
+        fee: ADA(1),
+        subTransactions: [
+          {
+            id: txId(7),
+            inputs: [utxo(2, ADA(500), OWN_A)],
+            outputs: [output(ADA(100), FOREIGN), output(ADA(400), OWN_B)],
+          },
+        ],
+      });
+
+      expect(truth).toBe(-ADA(100));
+      expect(summary.coins).toBe(truth);
+      expect(ownNetCoins).toBe(truth);
+    });
+
+    it('counts a receive in a sub transaction and a deposit in another', async () => {
+      const { ownNetCoins, summary, truth } = await run({
+        inputs: [utxo(1, ADA(10), FOREIGN)],
+        outputs: [output(ADA(9), FOREIGN)],
+        fee: ADA(1),
+        subTransactions: [
+          {
+            id: txId(7),
+            inputs: [utxo(2, ADA(50), FOREIGN)],
+            outputs: [output(ADA(50), OWN_A)],
+          },
+          {
+            id: txId(8),
+            inputs: [utxo(3, ADA(5), FOREIGN)],
+            outputs: [],
+            directDeposits: [
+              { stakeAddress: REWARD_ACCOUNT, quantity: ADA(5) },
+            ],
+          },
+        ],
+      });
+
+      expect(truth).toBe(ADA(55));
+      expect(summary.coins).toBe(truth);
+      expect(ownNetCoins).toBe(truth);
+    });
+
+    it('still corrects an own input of a sub transaction the inspector could not resolve', async () => {
+      const spent = utxo(2, ADA(500), OWN_A);
+      const { ownNetCoins, summary, truth } = await run(
+        {
+          inputs: [utxo(1, ADA(10), FOREIGN)],
+          outputs: [output(ADA(9), FOREIGN)],
+          fee: ADA(1),
+          subTransactions: [
+            {
+              id: txId(7),
+              inputs: [spent],
+              outputs: [output(ADA(100), FOREIGN), output(ADA(400), OWN_A)],
+            },
+          ],
+        },
+        { unresolvable: [spent] },
+      );
+
+      expect(truth).toBe(-ADA(100));
+      expect(summary.coins).toBe(ADA(400));
+      expect(ownNetCoins).toBe(truth);
+    });
+
+    it('reports the forfeited collateral alone for a batch that failed phase-2 validation', async () => {
+      const { ownNetCoins, summary } = await run({
+        inputSource: Cardano.InputSource.collaterals,
+        inputs: [utxo(1, ADA(10), FOREIGN)],
+        outputs: [output(ADA(9), FOREIGN)],
+        collaterals: [utxo(3, ADA(1), OWN_A)],
+        fee: ADA(1),
+        subTransactions: [
+          {
+            id: txId(7),
+            inputs: [utxo(2, ADA(10), OWN_A)],
+            outputs: [output(ADA(10), FOREIGN)],
+          },
+        ],
+      });
+
+      expect(summary.coins).toBe(-ADA(1));
+      expect(ownNetCoins).toBe(-ADA(1));
+    });
+
+    it('does not charge the account for a reward withdrawal of another party in a sub transaction', async () => {
+      const spent = utxo(1, ADA(10), OWN_A);
+      const { ownNetCoins, truth } = await run(
+        {
+          inputs: [spent],
+          outputs: [],
+          fee: ADA(1),
+          subTransactions: [
+            {
+              id: txId(7),
+              inputs: [utxo(2, ADA(500), FOREIGN)],
+              outputs: [output(ADA(1000), OWN_A), output(ADA(9), FOREIGN)],
+              withdrawals: [
+                { stakeAddress: FOREIGN_REWARD_ACCOUNT, quantity: ADA(500) },
+              ],
+            },
+          ],
+        },
+        { unresolvable: [spent] },
+      );
+
+      expect(truth).toBe(ADA(990));
+      expect(ownNetCoins).toBe(truth);
+    });
+
+    it('does not charge the account for a deposit refunded to another party in a sub transaction', async () => {
+      const spent = utxo(1, ADA(100), OWN_A);
+      const { ownNetCoins, truth } = await run(
+        {
+          inputs: [spent],
+          outputs: [output(ADA(99), OWN_A)],
+          fee: ADA(1),
+          subTransactions: [
+            {
+              id: txId(7),
+              inputs: [utxo(2, ADA(50), FOREIGN)],
+              outputs: [output(ADA(52), FOREIGN)],
+              certificates: [
+                {
+                  __typename: Cardano.CertificateType.StakeDeregistration,
+                  stakeCredential: foreignStakeCredential,
+                } as Cardano.HydratedCertificate,
+              ],
+            },
+          ],
+        },
+        { unresolvable: [spent] },
+      );
+
+      expect(truth).toBe(-ADA(1));
+      expect(ownNetCoins).toBe(truth);
+    });
+
+    it('does not count rewards withdrawn in a sub transaction as a gain', async () => {
+      const { ownNetCoins, summary, truth } = await run({
+        inputs: [utxo(1, ADA(100), OWN_A)],
+        outputs: [],
+        fee: ADA(1),
+        subTransactions: [
+          {
+            id: txId(7),
+            inputs: [],
+            outputs: [output(ADA(104), OWN_B)],
+            withdrawals: [{ stakeAddress: REWARD_ACCOUNT, quantity: ADA(5) }],
+          },
+        ],
+      });
+
+      expect(truth).toBe(-ADA(1));
+      expect(summary.coins).toBe(truth);
+      expect(ownNetCoins).toBe(truth);
+    });
+
+    it('recovers the loss on a withdrawal in a sub transaction when the own input never resolves', async () => {
+      const spent = utxo(1, ADA(100), OWN_A);
+      const { ownNetCoins, truth } = await run(
+        {
+          inputs: [spent],
+          outputs: [],
+          fee: ADA(1),
+          subTransactions: [
+            {
+              id: txId(7),
+              inputs: [],
+              outputs: [output(ADA(104), OWN_B)],
+              withdrawals: [{ stakeAddress: REWARD_ACCOUNT, quantity: ADA(5) }],
+            },
+          ],
+        },
+        { unresolvable: [spent] },
+      );
+
+      expect(truth).toBe(-ADA(1));
+      expect(ownNetCoins).toBe(truth);
+    });
   });
 });

@@ -527,6 +527,139 @@ describe('mapTransactionToActivity', () => {
       }
     });
 
+    describe('a batch', () => {
+      const spentC = {
+        txId: Cardano.TransactionId(
+          '5555555555555555555555555555555555555555555555555555555555555555',
+        ),
+        index: 1,
+      };
+      const foreignOutput = {
+        address: Cardano.PaymentAddress(
+          'addr_test1qzuk9c0qaq8ustvatan8xelmp3wjn9n99c78004dsfjwvs4h5kpytryyph0d9vyzj9g9e5rwsnxc2djcandyywdvu8kq54t0f8',
+        ),
+        value: { coins: 1000000n },
+      };
+
+      const subTransaction = (
+        id: string,
+        body: Partial<Cardano.HydratedSubTransactionBody>,
+      ): Cardano.HydratedSubTransaction => ({
+        id: Cardano.TransactionId(id.repeat(32)),
+        body: { inputs: [], outputs: [], ...body },
+        witness: { signatures: new Map() },
+      });
+
+      const firstSubTransaction = subTransaction('aa', {
+        inputs: [spentB] as Cardano.HydratedTxIn[],
+        outputs: [ownOutput, foreignOutput, ownOutput],
+      });
+      const secondSubTransaction = subTransaction('bb', {
+        inputs: [spentC] as Cardano.HydratedTxIn[],
+        outputs: [foreignOutput],
+      });
+
+      const utxoMetadataOf = async (txDetails: ExtendedTxDetails) => {
+        mockTxSummaryInspector.mockReturnValue(
+          of({ summary: summaryOf({ coins: 1000000n }) }),
+        );
+
+        const result = await firstValueFrom(
+          mapTransactionToActivity({
+            accountId: AccountId('account1'),
+            txDetails,
+            accountAddresses: mockAccountAddresses.map(addr =>
+              CardanoPaymentAddress(addr),
+            ),
+            rewardAccount: CardanoRewardAccount(mockRewardAccount),
+            protocolParameters: mockProtocolParameters,
+            resolveInput: mockResolveInput,
+            logger,
+            enabledExtensionActivities: allExtensionActivities,
+          }),
+        );
+
+        return result.isOk()
+          ? (
+              result.value.blockchainSpecific as {
+                Cardano: {
+                  consumedInputs: unknown;
+                  producedOwnOutpoints: unknown;
+                };
+              }
+            ).Cardano
+          : undefined;
+      };
+
+      it('records the outpoints every level of the batch spent', async () => {
+        const cardano = await utxoMetadataOf({
+          ...mockTxDetails,
+          body: {
+            ...mockTxDetails.body,
+            inputs: [spentA],
+            subTransactions: [firstSubTransaction, secondSubTransaction],
+          },
+        } as ExtendedTxDetails);
+
+        expect(cardano?.consumedInputs).toEqual([spentA, spentB, spentC]);
+      });
+
+      it('records the own outputs of every level under the id and position of the level that produced them', async () => {
+        const cardano = await utxoMetadataOf({
+          ...mockTxDetails,
+          body: {
+            ...mockTxDetails.body,
+            outputs: [foreignOutput, ownOutput],
+            subTransactions: [firstSubTransaction, secondSubTransaction],
+          },
+        } as ExtendedTxDetails);
+
+        expect(cardano?.producedOwnOutpoints).toEqual([
+          { txId: mockTxDetails.id, index: 1 },
+          { txId: firstSubTransaction.id, index: 0 },
+          { txId: firstSubTransaction.id, index: 2 },
+        ]);
+      });
+
+      it('records only the top level collateral when the batch failed phase-2 validation', async () => {
+        const cardano = await utxoMetadataOf({
+          ...mockTxDetails,
+          inputSource: Cardano.InputSource.collaterals,
+          collateralReturnIndex: 2,
+          body: {
+            ...mockTxDetails.body,
+            inputs: [spentB],
+            outputs: [ownOutput],
+            collaterals: [spentA],
+            collateralReturn: ownOutput,
+            subTransactions: [firstSubTransaction, secondSubTransaction],
+          },
+        } as ExtendedTxDetails);
+
+        expect(cardano?.consumedInputs).toEqual([spentA]);
+        expect(cardano?.producedOwnOutpoints).toEqual([
+          { txId: mockTxDetails.id, index: 2 },
+        ]);
+      });
+
+      it('records a transaction with an empty list of sub transactions as an ordinary one', async () => {
+        const cardano = await utxoMetadataOf({
+          ...mockTxDetails,
+          body: {
+            ...mockTxDetails.body,
+            inputs: [spentA, spentB] as Cardano.HydratedTxIn[],
+            outputs: [foreignOutput, ownOutput],
+            subTransactions: [],
+          },
+        } as ExtendedTxDetails);
+
+        expect(cardano?.consumedInputs).toEqual([spentA, spentB]);
+        expect(cardano?.producedOwnOutpoints).toEqual([
+          { txId: mockTxDetails.id, index: 1 },
+        ]);
+      });
+    });
+
     it('should return Ok with correct activity for receive transaction', async () => {
       const mockSummary = summaryOf({
         coins: 1000000n,
@@ -867,6 +1000,104 @@ describe('mapTransactionToActivity', () => {
 
       expect(result.isOk()).toBe(true);
       if (result.isOk()) expect(result.value.activityId).toBe(mockTxId);
+    });
+
+    it('types a batch whose sub transaction spends own funds as Send, at the loss across every level', async () => {
+      const result = await activityFor(
+        {
+          ...mockTxDetails,
+          body: {
+            ...mockTxDetails.body,
+            outputs: [],
+            subTransactions: [
+              {
+                id: Cardano.TransactionId('aa'.repeat(32)),
+                body: {
+                  inputs: [ownInput],
+                  outputs: [
+                    foreignOutputOf(100_000_000n),
+                    ownOutputOf(399_000_000n),
+                  ],
+                },
+                witness: { signatures: new Map() },
+              },
+            ],
+          },
+        } as ExtendedTxDetails,
+        summaryOf({
+          coins: 399_000_000n,
+          unresolved: {
+            inputs: [{ txId: ownInput.txId, index: ownInput.index }],
+            value: { coins: 500_000_000n } as Cardano.Value,
+          },
+        }),
+      );
+
+      expect(result.isOk()).toBe(true);
+      if (result.isOk()) {
+        expect(result.value.type).toBe(ActivityType.Send);
+        expect(lovelaceChange(result.value)).toEqual(BigNumber(-101_000_000n));
+      }
+    });
+
+    it('reports the forfeited collateral, not the declared inputs of a sub transaction, for a batch that failed phase-2 validation', async () => {
+      const result = await activityFor(
+        {
+          ...mockTxDetails,
+          inputSource: Cardano.InputSource.collaterals,
+          body: {
+            ...mockTxDetails.body,
+            outputs: [],
+            subTransactions: [
+              {
+                id: Cardano.TransactionId('aa'.repeat(32)),
+                body: {
+                  inputs: [ownInput],
+                  outputs: [foreignOutputOf(10_000_000n)],
+                },
+                witness: { signatures: new Map() },
+              },
+            ],
+          },
+        } as ExtendedTxDetails,
+        summaryOf({
+          coins: -1_000_000n,
+          resolvedInputs: [
+            { ...ownInput, value: { coins: 10_000_000n } },
+          ] as Core.TransactionSummaryInspection['resolvedInputs'],
+        }),
+      );
+
+      expect(result.isOk()).toBe(true);
+      if (result.isOk()) {
+        expect(result.value.type).toBe(ActivityType.Send);
+        expect(lovelaceChange(result.value)).toEqual(BigNumber(-1_000_000n));
+      }
+    });
+
+    it('types a direct deposit into the own reward account as Receive, at the deposited amount', async () => {
+      const result = await activityFor(
+        {
+          ...mockTxDetails,
+          body: {
+            ...mockTxDetails.body,
+            outputs: [foreignOutputOf(100_000_000n)],
+            directDeposits: [
+              {
+                stakeAddress: Cardano.RewardAccount(mockRewardAccount),
+                quantity: 5_000_000n,
+              },
+            ],
+          },
+        } as ExtendedTxDetails,
+        summaryOf({ coins: 5_000_000n }),
+      );
+
+      expect(result.isOk()).toBe(true);
+      if (result.isOk()) {
+        expect(result.value.type).toBe(ActivityType.Receive);
+        expect(lovelaceChange(result.value)).toEqual(BigNumber(5_000_000n));
+      }
     });
 
     describe('Hydra Head transactions', () => {

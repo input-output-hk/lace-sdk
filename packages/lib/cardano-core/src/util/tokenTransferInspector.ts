@@ -2,6 +2,7 @@ import uniq from 'lodash/uniq.js';
 
 import { TimeoutError } from '../errors';
 
+import { getBatchContext } from './batchContext';
 import { coalesceValueQuantities } from './coalesceValueQuantities';
 import { promiseTimeout } from './promiseTimeout';
 import { subtractValueQuantities } from './subtractValueQuantities';
@@ -195,7 +196,13 @@ const intoTokenTransferValue = async ({
   return tokenTransferValue;
 };
 
-/** Inspect a transaction and return a map of addresses and their balances. */
+/**
+ * Inspect a transaction and return a map of addresses and their balances.
+ *
+ * A Dijkstra batch is inspected as a whole: the inputs and outputs of the top level and of every
+ * sub transaction count together, so what one level pays an address nets against what another
+ * level spends from it.
+ */
 export const tokenTransferInspector: TokenTransferInspector =
   ({
     inputResolver,
@@ -205,11 +212,13 @@ export const tokenTransferInspector: TokenTransferInspector =
     logger,
   }) =>
   async tx => {
+    const { view, resolver } = getBatchContext(tx, inputResolver);
+
     let resolvedInputs: ResolutionResult['resolvedInputs'];
 
     try {
       const inputResolution = await promiseTimeout(
-        resolveInputs(tx.body.inputs, inputResolver),
+        resolveInputs(view.body.inputs, resolver),
         timeout,
       );
       resolvedInputs = inputResolution.resolvedInputs;
@@ -222,7 +231,7 @@ export const tokenTransferInspector: TokenTransferInspector =
     }
 
     const coalescedInputsByAddress = coalesceByAddress(resolvedInputs);
-    const coalescedOutputsByAddress = coalesceByAddress(tx.body.outputs);
+    const coalescedOutputsByAddress = coalesceByAddress(view.body.outputs);
 
     const addresses = uniq([
       ...coalescedInputsByAddress.keys(),

@@ -11,8 +11,9 @@ export interface BatchLeavingOutput {
 
 /**
  * Gets the outputs a transaction batch (CIP-0118) leaves on chain once it lands, in batch order.
- * An output that a level of the batch spends is an intermediate step of the batch, so it is left
- * out. A transaction without sub transactions leaves every output it pays.
+ * An output that a level of the batch spends is left out. The ledger rejects such a batch, since
+ * every input must exist before the batch is applied, so a valid batch leaves every output it
+ * pays. A transaction without sub transactions leaves every output it pays.
  *
  * @param tx The transaction.
  * @returns The outputs the batch leaves, each with the level that pays it.

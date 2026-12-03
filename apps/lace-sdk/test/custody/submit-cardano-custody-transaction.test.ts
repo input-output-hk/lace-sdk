@@ -1,7 +1,7 @@
 import { FEATURE_FLAG_CARDANO } from '@lace-contract/cardano-context';
 import { FEATURE_FLAG_NETWORK_TYPE } from '@lace-contract/network';
 import { Cardano } from '@lace-lib/cardano-core';
-import { HexBytes, Milliseconds } from '@lace-lib/util';
+import { BigNumber, HexBytes, Milliseconds } from '@lace-lib/util';
 import { filter, firstValueFrom } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -17,8 +17,13 @@ import * as m from '../../src/modules-cardano';
 
 import {
   buildResultOf,
+  controlOutput,
   creationResult,
+  identity,
+  initialState,
   issueGrantShape,
+  ownerSpendShape,
+  payout,
   PREPROD,
   record,
 } from './custody-fixtures';
@@ -233,6 +238,44 @@ describe('submitCardanoCustodyTransaction once the wallet syncs the custody addr
         operation: 'issue-grant',
         status: 'pending',
         reference: 'intent-42',
+      }),
+    ]);
+  });
+
+  it('does not show rewards an operation withdraws from the reward account of the account as a gain', async () => {
+    const { wallet, accountId } = await openSyncedAccount();
+    const rewards = 3_000_000n;
+    const shape = ownerSpendShape();
+
+    expect(
+      (
+        await submit(wallet, {
+          accountId,
+          operation: 'withdraw-rewards',
+          built: buildResultOf({
+            ...shape,
+            outputs: [
+              controlOutput(initialState),
+              payout(9_750_000n + rewards, identity.address),
+            ],
+            withdrawals: [
+              ...(shape.withdrawals ?? []),
+              { stakeAddress: identity.rewardAccount, quantity: rewards },
+            ],
+          }),
+        })
+      ).isOk(),
+    ).toBe(true);
+    await settle();
+
+    const pendingByAccount = await firstValueFrom(
+      wallet.stateObservables.activities.selectPendingActivitiesByAccount$,
+    );
+    expect(pendingByAccount[accountId]).toEqual([
+      expect.objectContaining({
+        tokenBalanceChanges: [
+          { tokenId: 'lovelace', amount: BigNumber(-250_000n) },
+        ],
       }),
     ]);
   });

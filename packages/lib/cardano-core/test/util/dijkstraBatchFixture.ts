@@ -115,6 +115,11 @@ const emptyWitness = (): Cardano.Witness => ({ signatures: new Map() });
  * Across the batch, external inputs (21.0) equal new outputs (18.7) plus fee (0.3) plus direct
  * deposits (2.0).
  *
+ * The intra-batch input makes this batch one the ledger rejects: every input of every level must
+ * exist before the batch is applied. It is here to exercise the code that tolerates such a batch
+ * during review. A test of confirmed activity must give sub transaction 2 inputs from before the
+ * batch instead.
+ *
  * The top level also carries a key hash guard, a script hash guard and an account balance
  * interval on the wallet reward account. Sub transaction 2 requires the script guard at the top
  * level without a datum, and sub transaction 1 mints the fixture asset.

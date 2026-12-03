@@ -1,7 +1,7 @@
 import { ActivityType } from '@lace-contract/activities';
-import { Cardano } from '@lace-lib/cardano-core';
+import { Cardano, toMergedBatchView } from '@lace-lib/cardano-core';
+import { BigIntMath } from '@lace-lib/cardano-util';
 import { Err, Ok, type Result } from '@lace-lib/util';
-import isEmpty from 'lodash/isEmpty';
 import { catchError, from, map, of, switchMap } from 'rxjs';
 
 import {
@@ -12,6 +12,7 @@ import {
   classifyExtensionTransaction,
   isAccountTokenOf,
 } from '../../extensions';
+import { outpointKey } from '../../util';
 
 import { computeOwnNetCoins } from './compute-own-net-coins';
 import { inputOutputTransformer } from './input-output-transform';
@@ -22,6 +23,7 @@ import {
 
 import type { EnabledExtensionActivities } from '../../extensions';
 import type {
+  CardanoAccountMovement,
   CardanoRewardAccount,
   CardanoTokenMetadata,
   CardanoTransaction,
@@ -60,15 +62,18 @@ export type BuildCardanoTransactionParams = {
   enabledExtensionActivities: EnabledExtensionActivities;
   txDetails: Pick<
     ExtendedTxDetails,
-    'auxiliaryData' | 'body' | 'id' | 'inputSource'
+    'auxiliaryData' | 'body' | 'id' | 'inputSource' | 'witness'
   > & {
     body: Pick<
       Cardano.HydratedTxBody,
       | 'certificates'
+      | 'directDeposits'
       | 'donation'
+      | 'fee'
       | 'inputs'
       | 'outputs'
       | 'proposalProcedures'
+      | 'subTransactions'
       | 'votingProcedures'
       | 'withdrawals'
     >;
@@ -201,6 +206,129 @@ const buildTxSummaryFromNetFlows = (
     }));
 };
 
+/**
+ * Maps the direct deposits or the withdrawals of a transaction, marking the
+ * ones of the own staking account.
+ */
+const toAccountMovements = (
+  movements: Cardano.Withdrawal[],
+  ownRewardAccount: Cardano.RewardAccount,
+): CardanoAccountMovement[] =>
+  movements.map(({ stakeAddress, quantity }) => ({
+    rewardAccount: stakeAddress,
+    amount: quantity,
+    isOwn: stakeAddress === ownRewardAccount,
+  }));
+
+/**
+ * The voting procedures of the top level followed by those of every sub
+ * transaction, since a vote can be cast by any level of a batch. Undefined
+ * when no level votes.
+ */
+const collectVotingProcedures = ({
+  votingProcedures,
+  subTransactions,
+}: Pick<Cardano.HydratedTxBody, 'subTransactions' | 'votingProcedures'>):
+  | Cardano.VotingProcedures
+  | undefined => {
+  if (!subTransactions?.length) return votingProcedures;
+  const allLevels = [
+    ...(votingProcedures ?? []),
+    ...subTransactions.flatMap(({ body }) => body.votingProcedures ?? []),
+  ];
+  return allLevels.length > 0 ? allLevels : undefined;
+};
+
+/**
+ * The metadata entries of the top level followed by those of every sub
+ * transaction, since each level of a batch carries its own auxiliary data.
+ * A label used by several levels is listed once per level. Undefined when no
+ * level carries any.
+ */
+const collectMetadata = ({
+  auxiliaryData,
+  body: { subTransactions },
+}: BuildCardanoTransactionParams['txDetails']): TxMetadata[] | undefined => {
+  const allLevels = [
+    auxiliaryData,
+    ...(subTransactions ?? []).map(
+      subTransaction => subTransaction.auxiliaryData,
+    ),
+  ].flatMap(levelAuxiliaryData =>
+    levelAuxiliaryData?.blob
+      ? transactionMetadataTransformer(levelAuxiliaryData.blob)
+      : [],
+  );
+  return allLevels.length > 0 ? allLevels : undefined;
+};
+
+/**
+ * Whether another party pays the fee of a batch. Value is conserved across
+ * the whole batch, not per level, so who owns the inputs of the top level
+ * does not settle it: the top level can hand its inputs back in full while a
+ * sub transaction of the account funds the fee. The account pays none of it
+ * only when every input of the top level resolved to an address that is not
+ * its own and those inputs cover everything the top level pays out, the fee
+ * included. Withdrawals and refunded deposits of the top level are not
+ * counted as funding, since they may be the account's. An unresolved top
+ * level input may be own, so it counts as the account paying, as does a top
+ * level without inputs. Never true for an ordinary transaction.
+ */
+const isBatchFeePaidByAnotherParty = ({
+  body: {
+    certificates,
+    directDeposits,
+    donation,
+    fee,
+    inputs,
+    outputs,
+    proposalProcedures,
+    subTransactions,
+  },
+  resolvedInputs,
+  accountAddresses,
+  protocolParameters,
+}: Pick<
+  BuildCardanoTransactionParams,
+  'accountAddresses' | 'protocolParameters'
+> & {
+  body: Pick<
+    Cardano.HydratedTxBody,
+    | 'certificates'
+    | 'directDeposits'
+    | 'donation'
+    | 'fee'
+    | 'inputs'
+    | 'outputs'
+    | 'proposalProcedures'
+    | 'subTransactions'
+  >;
+  resolvedInputs: TransactionSummaryInspection['resolvedInputs'];
+}): boolean => {
+  if (!subTransactions?.length || inputs.length === 0) return false;
+  const ownAddresses = new Set(accountAddresses);
+  const resolvedByOutpoint = new Map(
+    resolvedInputs.map(input => [outpointKey(input), input]),
+  );
+  const topLevelInputs = inputs.flatMap(input => {
+    const resolved = resolvedByOutpoint.get(outpointKey(input));
+    return resolved && !ownAddresses.has(resolved.address) ? [resolved] : [];
+  });
+  if (topLevelInputs.length !== inputs.length) return false;
+
+  const funded = BigIntMath.sum(topLevelInputs.map(({ value }) => value.coins));
+  const paidOut =
+    BigIntMath.sum(outputs.map(({ value }) => value.coins)) +
+    BigIntMath.sum((directDeposits ?? []).map(({ quantity }) => quantity)) +
+    (donation ?? 0n) +
+    (Cardano.util.computeImplicitCoin(
+      protocolParameters,
+      { certificates, proposalProcedures },
+      [],
+    ).deposit ?? 0n);
+  return funded >= paidOut + fee;
+};
+
 const buildCardanoTransaction = ({
   txDetails,
   enabledExtensionActivities,
@@ -211,18 +339,15 @@ const buildCardanoTransaction = ({
   protocolParameters,
   tokenTransfer,
 }: BuildCardanoTransactionParams): CardanoTransaction => {
+  const { subTransactions } = txDetails.body;
   const {
-    auxiliaryData,
-    body: {
-      inputs,
-      outputs,
-      votingProcedures,
-      proposalProcedures,
-      certificates,
-      donation,
-      withdrawals,
-    },
-  } = txDetails;
+    outputs,
+    proposalProcedures,
+    certificates,
+    donation,
+    directDeposits,
+    withdrawals,
+  } = toMergedBatchView(txDetails).body;
   const { collateral, deposit, resolvedInputs, returnedDeposit } = summary;
   // Account tokens are no holding: the details list them nowhere, as the
   // balance and tokens do not.
@@ -248,7 +373,8 @@ const buildCardanoTransaction = ({
         accountAddresses,
         rewardAccount,
         protocolParameters,
-        txBody: { certificates, inputs, outputs, withdrawals },
+        txBody: txDetails.body,
+        inputSource: txDetails.inputSource,
         summary,
       }) > 0n,
     );
@@ -260,15 +386,29 @@ const buildCardanoTransaction = ({
     donation,
     addrInputs,
     addrOutputs,
-    metadata:
-      auxiliaryData?.blob && !isEmpty(auxiliaryData.blob)
-        ? transactionMetadataTransformer(auxiliaryData.blob)
-        : undefined,
+    metadata: collectMetadata(txDetails),
     collateral,
-    votingProcedures,
+    votingProcedures: collectVotingProcedures(txDetails.body),
     proposalProcedures,
     certificates,
     txSummary,
+    ...(subTransactions?.length
+      ? { subTransactionCount: subTransactions.length }
+      : {}),
+    ...(isBatchFeePaidByAnotherParty({
+      body: txDetails.body,
+      resolvedInputs,
+      accountAddresses,
+      protocolParameters,
+    })
+      ? { isFeePaidByAnotherParty: true as const }
+      : {}),
+    ...(directDeposits?.length
+      ? { directDeposits: toAccountMovements(directDeposits, rewardAccount) }
+      : {}),
+    ...(withdrawals?.length
+      ? { withdrawals: toAccountMovements(withdrawals, rewardAccount) }
+      : {}),
     ...classifyExtensionTransaction(txDetails, enabledExtensionActivities),
     // TODO: LW-13466 add pools in case of delegation transaction. Requires stakePoolProvider
   };

@@ -1,8 +1,9 @@
 import {
+  CardanoRewardAccount,
   derivePendingActivityFromCbor,
   inFlightTransactionOf,
 } from '@lace-contract/cardano-context';
-import { Serialization } from '@lace-lib/cardano-core';
+import { Cardano, Serialization } from '@lace-lib/cardano-core';
 import { Err, Ok } from '@lace-lib/util';
 import { TimeoutError } from 'rxjs';
 
@@ -21,7 +22,6 @@ import type {
   CardanoPaymentAddress,
 } from '@lace-contract/cardano-context';
 import type { AccountId } from '@lace-contract/wallet-repo';
-import type { Cardano } from '@lace-lib/cardano-core';
 import type { HexBytes, Result } from '@lace-lib/util';
 
 /** A custody transaction the provider accepted. */
@@ -56,10 +56,31 @@ type SubmitCardanoCustodyTransactionProps = {
 };
 
 /**
+ * The custody account's reward account: the stake credential of its one
+ * address, on the network of `chainId`.
+ */
+const rewardAccountOf = (
+  address: Cardano.PaymentAddress,
+  { networkId }: Cardano.ChainId,
+): CardanoRewardAccount | undefined => {
+  const stakeCredential = Cardano.Address.fromBech32(address)
+    .asBase()
+    ?.getStakeCredential();
+  return (
+    stakeCredential &&
+    CardanoRewardAccount(
+      Cardano.RewardAccount.fromCredential(stakeCredential, networkId),
+    )
+  );
+};
+
+/**
  * Records a submitted custody transaction as the account's pending activity,
- * derived from the signed bytes. The activity carries the transaction's upper
- * validity bound, the operation, the submission status and the caller's
- * reference, so the operation can be listed and reconciled after a restart.
+ * derived from the signed bytes with the account's reward account, so rewards
+ * an owner operation withdraws are not shown as a gain. The activity carries
+ * the transaction's upper validity bound, the operation, the submission status
+ * and the caller's reference, so the operation can be listed and reconciled
+ * after a restart.
  * The wallet drops it with the transaction's in-flight entry once the
  * transaction can no longer settle, whether or not anyone waits for it, and
  * whether a device or an agent authorised it.
@@ -68,6 +89,7 @@ const recordPendingActivity = (
   wallet: WalletWithCardanoCustody,
   {
     signedTransaction,
+    chainId,
     accountId,
     address,
     resolvedInputs,
@@ -85,6 +107,7 @@ const recordPendingActivity = (
       accountUtxos: resolvedInputs.filter(
         ([, output]) => output.address === address,
       ),
+      rewardAccount: rewardAccountOf(address, chainId),
       custody: {
         invalidHereafter,
         operation,

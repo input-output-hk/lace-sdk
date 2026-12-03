@@ -217,6 +217,7 @@ describe('mapTransactionToActivityDetails', () => {
             'test-voting-procedure',
           ] as unknown as Cardano.VotingProcedures,
         },
+        witness: { signatures: new Map() },
       };
 
       mockTxDetailsProviderResponseWithCertificates = {
@@ -641,6 +642,64 @@ describe('mapTransactionToActivityDetails', () => {
       }
     });
 
+    it('does not list the change of the sender as a Send when the account only receives a direct deposit', async () => {
+      const ownAddr = Cardano.PaymentAddress(
+        'addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3jcu5d8ps7zex2k2xt3uqxgjqnnj83ws8lhrn648jjxtwq2ytjqp',
+      );
+      const foreignAddr = Cardano.PaymentAddress(
+        'addr_test1qrr7pflnkppvp49sl2hjs9v255ydycp8zxuxzfjw03vev9ns6cdlwymh7v9kr8cd8cy5vx8l7h6v9da84ml2cjd90fusnjsh8d',
+      );
+      const foreignChangeAddr = Cardano.PaymentAddress(
+        'addr_test1wpnlxv2xv9a9ucvnvzqakwepzl9ltx7jzgm53av2e9ncv4sysemm8',
+      );
+      const sdkValue = (coins: bigint) => ({
+        coins,
+        assets: new Map<Cardano.AssetId, AssetInfoWithAmount>(),
+      });
+
+      vi.mocked(createTransactionInspector).mockReturnValue(async () =>
+        Promise.resolve({
+          summary: { ...mockSummaryInspection, coins: 5_000_000n },
+          metadata: '',
+          tokenTransfer: {
+            fromAddress: new Map([[foreignAddr, sdkValue(-500_000_000n)]]),
+            toAddress: new Map([[foreignChangeAddr, sdkValue(494_000_000n)]]),
+          },
+        }),
+      );
+
+      mapParams = {
+        ...mapParams,
+        activity: mockActivity,
+        txDetails: {
+          ...mockTxDetailsProviderResponse,
+          body: {
+            ...mockTxDetailsProviderResponse.body,
+            outputs: [
+              { address: foreignChangeAddr, value: { coins: 494_000_000n } },
+            ] as Cardano.TxOut[],
+            directDeposits: [
+              {
+                stakeAddress: Cardano.RewardAccount(mockRewardAccount),
+                quantity: 5_000_000n,
+              },
+            ],
+          },
+        } as ExtendedTxDetails,
+        accountAddresses: [ownAddr],
+      };
+
+      const result = await firstValueFrom(
+        mapTransactionToActivityDetails(mapParams),
+      );
+
+      expect(result.isOk()).toBe(true);
+      if (result.isOk()) {
+        expect(result.value.blockchainSpecific?.txSummary).toBeUndefined();
+        expect(result.value.address).toBe('');
+      }
+    });
+
     describe('custody account tokens', () => {
       const TOKEN_ID = Cardano.AssetId(`${'99'.repeat(28)}746f6b656e`);
       const grantTokenId = custodyGrantAssetId(
@@ -677,6 +736,7 @@ describe('mapTransactionToActivityDetails', () => {
 
       const mapCustodyTransaction = async (
         rewardAccount: CardanoRewardAccount,
+        subTransactions?: Cardano.HydratedSubTransaction[],
       ) => {
         vi.mocked(createTransactionInspector).mockReturnValue(async () =>
           Promise.resolve({
@@ -702,6 +762,7 @@ describe('mapTransactionToActivityDetails', () => {
               body: {
                 ...mockTxDetailsProviderResponse.body,
                 outputs: [controlOutput, grantOutput],
+                subTransactions,
               },
             } as ExtendedTxDetails,
             rewardAccount,
@@ -736,6 +797,25 @@ describe('mapTransactionToActivityDetails', () => {
             expect.any(Map),
           ],
         ]);
+      });
+
+      it('are left out of the outputs of a sub transaction', async () => {
+        await mapCustodyTransaction(
+          CardanoRewardAccount(custodyRewardAccount),
+          [
+            {
+              id: Cardano.TransactionId('22'.repeat(32)),
+              body: { inputs: [], outputs: [controlOutput] },
+              witness: { signatures: new Map() },
+            },
+          ],
+        );
+
+        expect(vi.mocked(inputOutputTransformer).mock.calls.at(-1)).toEqual([
+          { ...controlOutput, value: tokenOnly },
+          expect.any(Map),
+        ]);
+        expect(vi.mocked(inputOutputTransformer)).toHaveBeenCalledTimes(4);
       });
 
       it('stay ordinary assets for a key account', async () => {
@@ -904,6 +984,660 @@ describe('mapTransactionToActivityDetails', () => {
           expect(cardano.txSummary).toBeUndefined();
         }
       }
+    });
+
+    describe('batches', () => {
+      const ownAddr = Cardano.PaymentAddress(
+        'addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3jcu5d8ps7zex2k2xt3uqxgjqnnj83ws8lhrn648jjxtwq2ytjqp',
+      );
+      const foreignAddr = Cardano.PaymentAddress(
+        'addr_test1qrr7pflnkppvp49sl2hjs9v255ydycp8zxuxzfjw03vev9ns6cdlwymh7v9kr8cd8cy5vx8l7h6v9da84ml2cjd90fusnjsh8d',
+      );
+      const topLevelOutput: Cardano.TxOut = {
+        address: ownAddr,
+        value: { coins: 1_000_000n },
+      };
+      const firstSubOutput: Cardano.TxOut = {
+        address: foreignAddr,
+        value: { coins: 2_000_000n },
+      };
+      const secondSubOutput: Cardano.TxOut = {
+        address: ownAddr,
+        value: { coins: 3_000_000n },
+      };
+      const stakeRegistration = {
+        __typename: Cardano.CertificateType.StakeRegistration,
+        stakeCredential: {
+          hash: Crypto.Hash28ByteBase16(
+            '55c7aee5fda2f45de0d4148d4ade76cb53fc711d56b36983c4f70b79',
+          ),
+          type: 0,
+        },
+      } as Cardano.HydratedCertificate;
+
+      const subTransaction = (
+        id: string,
+        body: Partial<Cardano.HydratedSubTransactionBody>,
+      ): Cardano.HydratedSubTransaction => ({
+        id: Cardano.TransactionId(id.repeat(32)),
+        body: { inputs: [], outputs: [], ...body },
+        witness: { signatures: new Map() },
+      });
+
+      const batchTxDetails = (
+        subTransactions: Cardano.HydratedSubTransaction[],
+        body: Partial<Cardano.HydratedTxBody> = {},
+      ) =>
+        ({
+          ...mockTxDetailsProviderResponse,
+          body: {
+            ...mockTxDetailsProviderResponse.body,
+            outputs: [topLevelOutput],
+            certificates: undefined,
+            proposalProcedures: undefined,
+            ...body,
+            subTransactions,
+          },
+        } as ExtendedTxDetails);
+
+      const mapBatch = async (txDetails: ExtendedTxDetails) => {
+        const result = await firstValueFrom(
+          mapTransactionToActivityDetails({
+            ...mapParams,
+            activity: mockActivity,
+            txDetails,
+            accountAddresses: [ownAddr],
+          }),
+        );
+        if (result.isErr()) throw result.error;
+        return result.value.blockchainSpecific;
+      };
+
+      const mockSendToForeignAddress = () => {
+        const sdkValue = (coins: bigint) => ({
+          coins,
+          assets: new Map<Cardano.AssetId, AssetInfoWithAmount>(),
+        });
+        vi.mocked(createTransactionInspector).mockReturnValue(async () =>
+          Promise.resolve({
+            summary: { ...mockSummaryInspection, coins: -2_000_000n },
+            metadata: '',
+            tokenTransfer: {
+              fromAddress: new Map([[ownAddr, sdkValue(-6_000_000n)]]),
+              toAddress: new Map([
+                [foreignAddr, sdkValue(2_000_000n)],
+                [ownAddr, sdkValue(4_000_000n)],
+              ]),
+            },
+          }),
+        );
+      };
+
+      it('lists the outputs of the top level and of every sub transaction in level order', async () => {
+        const cardano = await mapBatch(
+          batchTxDetails([
+            subTransaction('aa', { outputs: [firstSubOutput] }),
+            subTransaction('bb', { outputs: [secondSubOutput] }),
+          ]),
+        );
+
+        expect(cardano?.addrOutputs).toHaveLength(3);
+        expect(vi.mocked(inputOutputTransformer).mock.calls).toEqual([
+          ['test-input', expect.any(Map)],
+          [topLevelOutput, expect.any(Map)],
+          [firstSubOutput, expect.any(Map)],
+          [secondSubOutput, expect.any(Map)],
+        ]);
+      });
+
+      it('lists the certificates and proposal procedures of every level', async () => {
+        const subProposalProcedure =
+          'sub-proposal-procedure' as unknown as Cardano.ProposalProcedure;
+        const cardano = await mapBatch(
+          batchTxDetails(
+            [
+              subTransaction('aa', { certificates: [stakeRegistration] }),
+              subTransaction('bb', {
+                proposalProcedures: [subProposalProcedure],
+              }),
+            ],
+            {
+              certificates:
+                mockTxDetailsProviderResponseWithCertificates.body.certificates,
+              proposalProcedures:
+                mockTxDetailsProviderResponse.body.proposalProcedures,
+            },
+          ),
+        );
+
+        expect(cardano?.certificates).toEqual([
+          ...(mockTxDetailsProviderResponseWithCertificates.body.certificates ??
+            []),
+          stakeRegistration,
+        ]);
+        expect(cardano?.proposalProcedures).toEqual([
+          ...(mockTxDetailsProviderResponse.body.proposalProcedures ?? []),
+          subProposalProcedure,
+        ]);
+      });
+
+      it('sums the treasury donations of every level', async () => {
+        const cardano = await mapBatch(
+          batchTxDetails(
+            [
+              subTransaction('aa', { donation: 2_000_000n }),
+              subTransaction('bb', {}),
+              subTransaction('cc', { donation: 3_000_000n }),
+            ],
+            { donation: 5_000_000n },
+          ),
+        );
+
+        expect(cardano?.donation).toBe(10_000_000n);
+      });
+
+      it('lists the voting procedures of the top level and of every sub transaction in level order', async () => {
+        const [firstSubVoter, secondSubVoter] = [
+          'first-sub-voting-procedure',
+          'second-sub-voting-procedure',
+        ] as unknown as Cardano.VotingProcedures;
+        const cardano = await mapBatch(
+          batchTxDetails([
+            subTransaction('aa', { votingProcedures: [firstSubVoter] }),
+            subTransaction('bb', {}),
+            subTransaction('cc', { votingProcedures: [secondSubVoter] }),
+          ]),
+        );
+
+        expect(cardano?.votingProcedures).toEqual([
+          ...(mockTxDetailsProviderResponse.body.votingProcedures ?? []),
+          firstSubVoter,
+          secondSubVoter,
+        ]);
+      });
+
+      it('lists the voting procedures that only a sub transaction carries', async () => {
+        const [subVoter] = [
+          'sub-voting-procedure',
+        ] as unknown as Cardano.VotingProcedures;
+        const cardano = await mapBatch(
+          batchTxDetails(
+            [subTransaction('aa', { votingProcedures: [subVoter] })],
+            { votingProcedures: undefined },
+          ),
+        );
+
+        expect(cardano?.votingProcedures).toEqual([subVoter]);
+      });
+
+      it('carries no voting procedures when no level votes', async () => {
+        const cardano = await mapBatch(
+          batchTxDetails([subTransaction('aa', {}), subTransaction('bb', {})], {
+            votingProcedures: undefined,
+          }),
+        );
+
+        expect(cardano?.votingProcedures).toBeUndefined();
+      });
+
+      it('lists the metadata of the top level and of every sub transaction in level order, keeping repeated labels', async () => {
+        const cardano = await mapBatch(
+          batchTxDetails([
+            {
+              ...subTransaction('aa', {}),
+              auxiliaryData: {
+                blob: new Map<bigint, Cardano.Metadatum>([
+                  [1n, 'first sub value'],
+                  [674n, 'first sub message'],
+                ]),
+              },
+            },
+            subTransaction('bb', {}),
+            {
+              ...subTransaction('cc', {}),
+              auxiliaryData: {
+                blob: new Map<bigint, Cardano.Metadatum>([
+                  [674n, 'second sub message'],
+                ]),
+              },
+            },
+          ]),
+        );
+
+        expect(cardano?.metadata).toEqual([
+          { key: '1', value: 'string value' },
+          { key: '2', value: '123' },
+          { key: '3', value: [{ nested: 'value' }] },
+          { key: '1', value: 'first sub value' },
+          { key: '674', value: 'first sub message' },
+          { key: '674', value: 'second sub message' },
+        ]);
+      });
+
+      it('lists the metadata that only a sub transaction carries', async () => {
+        const cardano = await mapBatch({
+          ...batchTxDetails([
+            {
+              ...subTransaction('aa', {}),
+              auxiliaryData: {
+                blob: new Map<bigint, Cardano.Metadatum>([
+                  [674n, 'sub message'],
+                ]),
+              },
+            },
+          ]),
+          auxiliaryData: undefined,
+        });
+
+        expect(cardano?.metadata).toEqual([
+          { key: '674', value: 'sub message' },
+        ]);
+      });
+
+      it('carries no metadata when no level carries any', async () => {
+        const cardano = await mapBatch({
+          ...batchTxDetails([
+            subTransaction('aa', {}),
+            { ...subTransaction('bb', {}), auxiliaryData: { blob: new Map() } },
+          ]),
+          auxiliaryData: { blob: new Map() },
+        });
+
+        expect(cardano?.metadata).toBeUndefined();
+      });
+
+      it('keeps the voting procedures and metadata of an ordinary transaction', async () => {
+        const cardano = await mapBatch(
+          mockTxDetailsProviderResponse as ExtendedTxDetails,
+        );
+
+        expect(cardano?.votingProcedures).toBe(
+          mockTxDetailsProviderResponse.body.votingProcedures,
+        );
+        expect(cardano?.metadata).toEqual([
+          { key: '1', value: 'string value' },
+          { key: '2', value: '123' },
+          { key: '3', value: [{ nested: 'value' }] },
+        ]);
+      });
+
+      it('computes tx summary for a batch without a registration certificate', async () => {
+        mockSendToForeignAddress();
+
+        const cardano = await mapBatch(
+          batchTxDetails([subTransaction('aa', { outputs: [firstSubOutput] })]),
+        );
+
+        expect(cardano?.txSummary).toEqual([
+          { addr: [foreignAddr], amount: 2_000_000n, type: ActivityType.Send },
+        ]);
+      });
+
+      it('does not compute tx summary when a sub transaction has a stake registration certificate', async () => {
+        mockSendToForeignAddress();
+
+        const cardano = await mapBatch(
+          batchTxDetails([
+            subTransaction('aa', {
+              outputs: [firstSubOutput],
+              certificates: [stakeRegistration],
+            }),
+          ]),
+        );
+
+        expect(cardano?.txSummary).toBeUndefined();
+      });
+
+      it('counts the sub transactions of a batch', async () => {
+        const cardano = await mapBatch(
+          batchTxDetails([subTransaction('aa', {}), subTransaction('bb', {})]),
+        );
+
+        expect(cardano?.subTransactionCount).toBe(2);
+      });
+
+      it('carries no sub transaction count for an ordinary transaction', async () => {
+        const cardano = await mapBatch(
+          mockTxDetailsProviderResponse as ExtendedTxDetails,
+        );
+
+        expect(cardano).not.toHaveProperty('subTransactionCount');
+      });
+
+      describe('fee paid by another party', () => {
+        const input = (
+          id: string,
+          address: Cardano.PaymentAddress,
+        ): Cardano.HydratedTxIn => ({
+          txId: Cardano.TransactionId(id.repeat(32)),
+          index: 0,
+          address,
+        });
+        const foreignTopLevelInput = input('c1', foreignAddr);
+        const secondForeignTopLevelInput = input('c2', foreignAddr);
+        const ownTopLevelInput = input('c3', ownAddr);
+        const ownSubInput = input('c4', ownAddr);
+
+        const mockResolvedInputs = (inputs: Cardano.HydratedTxIn[]) => {
+          vi.mocked(createTransactionInspector).mockReturnValue(async () =>
+            Promise.resolve({
+              summary: {
+                ...mockSummaryInspection,
+                resolvedInputs: inputs.map(resolved => ({
+                  ...resolved,
+                  value: { coins: 5_000_000n },
+                })),
+              },
+              metadata: '',
+              tokenTransfer: { fromAddress: new Map(), toAddress: new Map() },
+            }),
+          );
+        };
+
+        const ownSubTransaction = subTransaction('aa', {
+          inputs: [ownSubInput],
+          outputs: [firstSubOutput],
+        });
+
+        it('is set for a batch whose top level inputs are all resolved, none is own and they cover what it pays out', async () => {
+          mockResolvedInputs([
+            foreignTopLevelInput,
+            secondForeignTopLevelInput,
+            ownSubInput,
+          ]);
+
+          const cardano = await mapBatch(
+            batchTxDetails([ownSubTransaction], {
+              inputs: [foreignTopLevelInput, secondForeignTopLevelInput],
+            }),
+          );
+
+          expect(cardano?.isFeePaidByAnotherParty).toBe(true);
+        });
+
+        describe('when the top level inputs are all resolved and none is own', () => {
+          const recipientOutput: Cardano.TxOut = {
+            address: foreignAddr,
+            value: { coins: 9_800_000n },
+          };
+          const foreignOutput = (coins: bigint): Cardano.TxOut => ({
+            address: foreignAddr,
+            value: { coins },
+          });
+          const payingSubTransaction = subTransaction('aa', {
+            inputs: [ownSubInput],
+            outputs: [recipientOutput],
+          });
+          const mapSponsoredBatch = async (
+            body: Partial<Cardano.HydratedTxBody>,
+          ) => {
+            mockResolvedInputs([foreignTopLevelInput, ownSubInput]);
+            return mapBatch(
+              batchTxDetails([payingSubTransaction], {
+                inputs: [foreignTopLevelInput],
+                fee: 200_000n,
+                ...body,
+              }),
+            );
+          };
+
+          it('is set when the top level inputs cover its outputs and the fee', async () => {
+            const cardano = await mapSponsoredBatch({
+              outputs: [foreignOutput(4_800_000n)],
+            });
+
+            expect(cardano?.isFeePaidByAnotherParty).toBe(true);
+          });
+
+          it('is not set when the top level returns its inputs in full and a sub transaction of the account funds the fee', async () => {
+            const cardano = await mapSponsoredBatch({
+              outputs: [foreignOutput(5_000_000n)],
+            });
+
+            expect(cardano).not.toHaveProperty('isFeePaidByAnotherParty');
+          });
+
+          it.each([
+            [
+              'a direct deposit',
+              {
+                directDeposits: [
+                  {
+                    stakeAddress: Cardano.RewardAccount(mockRewardAccount),
+                    quantity: 100_000n,
+                  },
+                ],
+              },
+            ],
+            ['a donation', { donation: 100_000n }],
+            ['a certificate deposit', { certificates: [stakeRegistration] }],
+          ])(
+            'is not set when %s of the top level leaves its inputs short of the fee',
+            async (_, body) => {
+              const cardano = await mapSponsoredBatch({
+                outputs: [foreignOutput(4_800_000n)],
+                ...body,
+              });
+
+              expect(cardano).not.toHaveProperty('isFeePaidByAnotherParty');
+            },
+          );
+        });
+
+        it('is not set for a batch with an own top level input', async () => {
+          mockResolvedInputs([
+            foreignTopLevelInput,
+            ownTopLevelInput,
+            ownSubInput,
+          ]);
+
+          const cardano = await mapBatch(
+            batchTxDetails([ownSubTransaction], {
+              inputs: [foreignTopLevelInput, ownTopLevelInput],
+            }),
+          );
+
+          expect(cardano).not.toHaveProperty('isFeePaidByAnotherParty');
+        });
+
+        it('is not set for a batch with an unresolved top level input', async () => {
+          mockResolvedInputs([foreignTopLevelInput, ownSubInput]);
+
+          const cardano = await mapBatch(
+            batchTxDetails([ownSubTransaction], {
+              inputs: [foreignTopLevelInput, secondForeignTopLevelInput],
+            }),
+          );
+
+          expect(cardano).not.toHaveProperty('isFeePaidByAnotherParty');
+        });
+
+        it('is not set for a batch whose top level has no inputs', async () => {
+          mockResolvedInputs([ownSubInput]);
+
+          const cardano = await mapBatch(
+            batchTxDetails([ownSubTransaction], { inputs: [] }),
+          );
+
+          expect(cardano).not.toHaveProperty('isFeePaidByAnotherParty');
+        });
+
+        it('is never set for an ordinary transaction, whose details stay the same whatever its inputs', async () => {
+          const ordinaryTxDetails = (inputs: Cardano.HydratedTxIn[]) =>
+            ({
+              ...mockTxDetailsProviderResponse,
+              body: { ...mockTxDetailsProviderResponse.body, inputs },
+            } as ExtendedTxDetails);
+
+          mockResolvedInputs([foreignTopLevelInput]);
+          const withForeignInputs = await mapBatch(
+            ordinaryTxDetails([foreignTopLevelInput]),
+          );
+          mockResolvedInputs([ownTopLevelInput]);
+          const withOwnInputs = await mapBatch(
+            ordinaryTxDetails([ownTopLevelInput]),
+          );
+
+          expect(withForeignInputs).not.toHaveProperty(
+            'isFeePaidByAnotherParty',
+          );
+          expect(withOwnInputs).not.toHaveProperty('isFeePaidByAnotherParty');
+          expect(withForeignInputs).toEqual(withOwnInputs);
+        });
+      });
+    });
+
+    describe('direct deposits and withdrawals', () => {
+      const ownRewardAccount = Cardano.RewardAccount(mockRewardAccount);
+      const foreignRewardAccount = Cardano.RewardAccount(
+        'stake_test1uqwyd92lw8zf5mycwyzpgh26rq253ql4rjzxcy4x5qku6cq729ece',
+      );
+
+      const mapWithBody = async (body: Partial<Cardano.HydratedTxBody>) => {
+        const result = await firstValueFrom(
+          mapTransactionToActivityDetails({
+            ...mapParams,
+            activity: mockActivity,
+            txDetails: {
+              ...mockTxDetailsProviderResponse,
+              body: { ...mockTxDetailsProviderResponse.body, ...body },
+            } as ExtendedTxDetails,
+            accountAddresses: [],
+          }),
+        );
+        if (result.isErr()) throw result.error;
+        return result.value.blockchainSpecific;
+      };
+
+      const subTransaction = (
+        id: string,
+        body: Partial<Cardano.HydratedSubTransactionBody>,
+      ): Cardano.HydratedSubTransaction => ({
+        id: Cardano.TransactionId(id.repeat(32)),
+        body: { inputs: [], outputs: [], ...body },
+        witness: { signatures: new Map() },
+      });
+
+      it('marks a direct deposit into the own staking account as own and one into another account as not own', async () => {
+        const cardano = await mapWithBody({
+          directDeposits: [
+            { stakeAddress: ownRewardAccount, quantity: 5_000_000n },
+            { stakeAddress: foreignRewardAccount, quantity: 2_000_000n },
+          ],
+        });
+
+        expect(cardano?.directDeposits).toEqual([
+          { rewardAccount: ownRewardAccount, amount: 5_000_000n, isOwn: true },
+          {
+            rewardAccount: foreignRewardAccount,
+            amount: 2_000_000n,
+            isOwn: false,
+          },
+        ]);
+        expect(cardano).not.toHaveProperty('withdrawals');
+      });
+
+      it('marks a withdrawal from the own staking account as own and one from another account as not own', async () => {
+        const cardano = await mapWithBody({
+          withdrawals: [
+            { stakeAddress: foreignRewardAccount, quantity: 3_000_000n },
+            { stakeAddress: ownRewardAccount, quantity: 1_500_000n },
+          ],
+        });
+
+        expect(cardano?.withdrawals).toEqual([
+          {
+            rewardAccount: foreignRewardAccount,
+            amount: 3_000_000n,
+            isOwn: false,
+          },
+          { rewardAccount: ownRewardAccount, amount: 1_500_000n, isOwn: true },
+        ]);
+        expect(cardano).not.toHaveProperty('directDeposits');
+      });
+
+      it('lists the direct deposits and withdrawals of the top level and of every sub transaction in level order', async () => {
+        const cardano = await mapWithBody({
+          directDeposits: [
+            { stakeAddress: foreignRewardAccount, quantity: 1_000_000n },
+          ],
+          withdrawals: [
+            { stakeAddress: ownRewardAccount, quantity: 4_000_000n },
+          ],
+          subTransactions: [
+            subTransaction('aa', {
+              directDeposits: [
+                { stakeAddress: ownRewardAccount, quantity: 2_000_000n },
+              ],
+            }),
+            subTransaction('bb', {
+              directDeposits: [
+                { stakeAddress: ownRewardAccount, quantity: 3_000_000n },
+              ],
+              withdrawals: [
+                { stakeAddress: foreignRewardAccount, quantity: 6_000_000n },
+              ],
+            }),
+          ],
+        });
+
+        expect(cardano?.directDeposits).toEqual([
+          {
+            rewardAccount: foreignRewardAccount,
+            amount: 1_000_000n,
+            isOwn: false,
+          },
+          { rewardAccount: ownRewardAccount, amount: 2_000_000n, isOwn: true },
+          { rewardAccount: ownRewardAccount, amount: 3_000_000n, isOwn: true },
+        ]);
+        expect(cardano?.withdrawals).toEqual([
+          { rewardAccount: ownRewardAccount, amount: 4_000_000n, isOwn: true },
+          {
+            rewardAccount: foreignRewardAccount,
+            amount: 6_000_000n,
+            isOwn: false,
+          },
+        ]);
+      });
+
+      it('lists the direct deposits and withdrawals that only a sub transaction carries', async () => {
+        const cardano = await mapWithBody({
+          subTransactions: [
+            subTransaction('aa', {
+              directDeposits: [
+                { stakeAddress: ownRewardAccount, quantity: 2_000_000n },
+              ],
+              withdrawals: [
+                { stakeAddress: ownRewardAccount, quantity: 7_000_000n },
+              ],
+            }),
+          ],
+        });
+
+        expect(cardano?.directDeposits).toEqual([
+          { rewardAccount: ownRewardAccount, amount: 2_000_000n, isOwn: true },
+        ]);
+        expect(cardano?.withdrawals).toEqual([
+          { rewardAccount: ownRewardAccount, amount: 7_000_000n, isOwn: true },
+        ]);
+      });
+
+      it('carries neither field for a transaction without direct deposits and withdrawals', async () => {
+        const cardano = await mapWithBody({});
+
+        expect(cardano).not.toHaveProperty('directDeposits');
+        expect(cardano).not.toHaveProperty('withdrawals');
+      });
+
+      it('carries neither field when the lists are empty', async () => {
+        const cardano = await mapWithBody({
+          directDeposits: [],
+          withdrawals: [],
+        });
+
+        expect(cardano).not.toHaveProperty('directDeposits');
+        expect(cardano).not.toHaveProperty('withdrawals');
+      });
     });
   });
 });

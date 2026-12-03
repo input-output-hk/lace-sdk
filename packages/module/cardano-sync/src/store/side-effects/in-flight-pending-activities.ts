@@ -3,8 +3,11 @@ import {
   CardanoNetworkId,
   groupCardanoAddressesByAccount,
   isCardanoAccount,
+  LOVELACE_TOKEN_ID,
+  ownStakingNetOf,
   pendingActivityOf,
 } from '@lace-contract/cardano-context';
+import { BigNumber } from '@lace-lib/util';
 import isEqual from 'lodash/isEqual';
 
 import type { SideEffect } from '../../module';
@@ -31,7 +34,13 @@ const outpointKey = ({ txId, index }: Cardano.TxIn): string =>
  * holds an input it spends, or an output pays one of the account's
  * addresses. Each carries the time the transaction was submitted.
  *
- * Derived rows carry immutable balance contributions per owned input and output.
+ * The reward account is the one the account's confirmed activities are mapped
+ * with, that of its first address on the network, so the amount stays the
+ * same once the transaction confirms.
+ *
+ * Derived rows carry immutable balance contributions per owned input and
+ * output, and one for the withdrawals and direct deposits of the reward
+ * account.
  * The reducer unions evidence rather than forgetting inputs ownership no longer
  * lists, including when older publications arrive after newer ones.
  * Confirmed rows and feature rows (including enriched provisional rows) stay.
@@ -80,13 +89,16 @@ export const inFlightPendingActivities = ({
     )
       continue;
     try {
+      const accountAddresses = addressesByAccount[accountId] ?? [];
+      const rewardAccount = accountAddresses[0]?.data?.rewardAccount;
       const params = {
         txId,
         accountId,
-        accountAddresses: (addressesByAccount[accountId] ?? []).map(
+        accountAddresses: accountAddresses.map(
           ({ address }) => address as unknown as CardanoPaymentAddress,
         ),
         accountUtxos: ownershipUtxos[accountId] ?? [],
+        rewardAccount,
         timestamp: submittedAt,
       };
       const activity = pendingActivityOf({ ...params, effects });
@@ -117,6 +129,11 @@ export const inFlightPendingActivities = ({
             provisional[`input:${outpointKey(input)}`] =
               row.tokenBalanceChanges;
         }
+        const stakingNet = ownStakingNetOf(effects, rewardAccount);
+        if (stakingNet !== 0n)
+          provisional[`rewardAccount:${rewardAccount}`] = [
+            { amount: BigNumber(stakingNet), tokenId: LOVELACE_TOKEN_ID },
+          ];
         const derived = { ...activity, provisional };
         if (!isEqual(held, derived)) activities.push(derived);
       }

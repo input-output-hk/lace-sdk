@@ -11,7 +11,12 @@ import { jsonToMetadatum } from '../../src/util/metadatum';
 import * as AssetIds from '../AssetId';
 import * as AssetId from '../utilDevAssetId';
 
-import { createMockAssetProvider, createMockInputResolver } from './mocks';
+import { createDijkstraBatchFixture } from './dijkstraBatchFixture';
+import {
+  createMockAssetProvider,
+  createMockInputResolver,
+  createMockUtxoResolver,
+} from './mocks';
 
 import type { Asset, AssetInfoWithAmount, TokenTransferValue } from '../../src';
 import type {
@@ -1442,5 +1447,178 @@ describe('txInspector', () => {
         }
       `);
     });
+  });
+});
+
+describe('Token Transfer Inspector on a Dijkstra batch', () => {
+  const fixture = createDijkstraBatchFixture();
+  const { counterparty1Address, counterparty2Address, walletAddress } =
+    fixture.actors;
+  const foreignAddress = Cardano.PaymentAddress(
+    'addr_test1qpfhhfy2qgls50r9u4yh0l7z67xpg0a5rrhkmvzcuqrd0znuzcjqw982pcftgx53fu5527z2cj2tkx2h8ux2vxsg475q9gw0lz',
+  );
+  const mintedAssetInfo = {
+    assetId: fixture.mintedAssetId,
+    fingerprint: Cardano.AssetFingerprint(
+      'asset1rqluyux4nxv6kjashz626c8usp8g88unmqwnyh',
+    ),
+    name: Cardano.AssetId.getAssetName(fixture.mintedAssetId),
+    policyId: Cardano.AssetId.getPolicyId(fixture.mintedAssetId),
+    quantity: 0n,
+    supply: 0n,
+  } as Asset.AssetInfo;
+  const assetProvider = createMockAssetProvider([mintedAssetInfo]);
+
+  /**
+   * The fixture batch as the chain can confirm it: every level spends outputs that existed before
+   * the batch. Sub transaction 2 spends a 9.0 output of counterparty 2 on its own, where the fixture
+   * also has it spend the 3.0 output its sibling pays to that address.
+   */
+  const [fixtureSubTx1, fixtureSubTx2] =
+    fixture.hydratedTx.body.subTransactions!;
+  const confirmedTx: Cardano.HydratedTx = {
+    ...fixture.hydratedTx,
+    body: {
+      ...fixture.hydratedTx.body,
+      subTransactions: [
+        fixtureSubTx1,
+        {
+          ...fixtureSubTx2,
+          body: {
+            ...fixtureSubTx2.body,
+            inputs: fixtureSubTx2.body.inputs.filter(
+              ({ txId }) => txId !== fixtureSubTx1.id,
+            ),
+          },
+        },
+      ],
+    },
+  };
+  const preBatchUtxos = fixture.externalUtxos.map(
+    ([txIn, txOut]): Cardano.Utxo =>
+      txOut.address === counterparty2Address
+        ? [txIn, { ...txOut, value: { coins: 9_000_000n } }]
+        : [txIn, txOut],
+  );
+
+  const inspect = async (
+    tx: Cardano.Tx,
+    inputResolver = createMockUtxoResolver(preBatchUtxos),
+    timeout = Milliseconds(1000),
+  ) => {
+    const inspectTx = createTxInspector({
+      tokenTransfer: tokenTransferInspector({
+        fromAddressAssetProvider: assetProvider,
+        inputResolver,
+        logger,
+        timeout,
+        toAddressAssetProvider: assetProvider,
+      }),
+    });
+    const { tokenTransfer } = await inspectTx(tx);
+    return tokenTransfer;
+  };
+
+  it('includes a payment to a foreign address made by a sub transaction and the inputs that fund it', async () => {
+    const [subTx1, subTx2] = confirmedTx.body.subTransactions!;
+    const tx: Cardano.HydratedTx = {
+      ...confirmedTx,
+      body: {
+        ...confirmedTx.body,
+        subTransactions: [
+          subTx1,
+          {
+            ...subTx2,
+            body: {
+              ...subTx2.body,
+              outputs: [
+                ...subTx2.body.outputs,
+                { address: foreignAddress, value: { coins: 2_000_000n } },
+              ],
+            },
+          },
+        ],
+      },
+    };
+
+    const { fromAddress, toAddress } = await inspect(tx);
+
+    expect(toAddress.get(foreignAddress)).toEqual(
+      buildTokenTransferValue(2_000_000n, []),
+    );
+    expect(fromAddress).toEqual(
+      new Map([
+        [counterparty1Address, buildTokenTransferValue(-9_000_000n, [])],
+        [counterparty2Address, buildTokenTransferValue(-6_000_000n, [])],
+      ]),
+    );
+  });
+
+  it('nets what one level pays an address against what another level spends from it', async () => {
+    const { fromAddress, toAddress } = await inspect(confirmedTx);
+
+    expect(fromAddress.get(counterparty2Address)).toEqual(
+      buildTokenTransferValue(-6_000_000n, []),
+    );
+    expect(toAddress.has(counterparty2Address)).toBe(false);
+  });
+
+  it('includes native tokens minted and paid by a sub transaction', async () => {
+    const { fromAddress, toAddress } = await inspect(confirmedTx);
+
+    expect(toAddress).toEqual(
+      new Map([
+        [
+          walletAddress,
+          buildTokenTransferValue(12_700_000n, [[mintedAssetInfo, 100n]]),
+        ],
+      ]),
+    );
+    expect(fromAddress.has(walletAddress)).toBe(false);
+  });
+
+  it('shows the outputs of every level with no fromAddress on inputResolver timeout', async () => {
+    const resolveDelay = Milliseconds(50);
+    const timeoutAfter = Milliseconds(1);
+    const slowResolver: Cardano.InputResolver = {
+      resolveInput: async () =>
+        new Promise(resolve => {
+          setTimeout(() => {
+            resolve(null);
+          }, resolveDelay);
+        }),
+    };
+
+    const { fromAddress, toAddress } = await inspect(
+      confirmedTx,
+      slowResolver,
+      timeoutAfter,
+    );
+
+    expect(fromAddress).toEqual(new Map());
+    expect(toAddress).toEqual(
+      new Map([
+        [
+          walletAddress,
+          buildTokenTransferValue(17_700_000n, [[mintedAssetInfo, 100n]]),
+        ],
+        [counterparty2Address, buildTokenTransferValue(3_000_000n, [])],
+        [counterparty1Address, buildTokenTransferValue(1_000_000n, [])],
+      ]),
+    );
+  });
+
+  it('inspects a transaction without sub transactions on its own', async () => {
+    const tx: Cardano.Tx = {
+      ...fixture.tx,
+      body: { ...fixture.tx.body, subTransactions: undefined },
+    };
+
+    const { fromAddress, toAddress } = await inspect(tx);
+
+    expect(fromAddress).toEqual(new Map());
+    expect(toAddress).toEqual(
+      new Map([[walletAddress, buildTokenTransferValue(700_000n, [])]]),
+    );
   });
 });

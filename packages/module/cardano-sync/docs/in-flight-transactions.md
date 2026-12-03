@@ -137,7 +137,10 @@ the Hydra retagging and the SDK's custody operation listing.
 Confirmed Cardano activities are different: their optional `consumedInputs` are chain evidence. Spend, balance and
 nameable collateral views apply this evidence from every own account on the same network, even after the transaction's
 in-flight entry leaves. Pending rows supply no such evidence. The collateral-ownership view remains additive and does
-not apply the confirmed spent-input filter.
+not apply the confirmed spent-input filter. The confirmed activity of a batch records every level, as its entry does
+(see [Subtransactions](#subtransactions)): `consumedInputs` holds the inputs of the top-level transaction and of every
+subtransaction, and `producedOwnOutpoints` holds the account's outputs of every level, each under the id of the level
+that pays it.
 
 ## Rows that follow ownership
 
@@ -151,10 +154,23 @@ addresses. That covers:
 - an account whose input becomes known later: the output of a transaction recorded after this one, or a UTxO the
   account's synced set lists only after a refetch.
 
+A transaction that only withdraws from or deposits into an account's reward account gives that account no row: its
+confirmed list is built from the history of its payment addresses and would never replace the row.
+
 The row is what `pendingActivityOf` derives from the entry: the account's own outputs minus its own inputs per token,
-with the entry's `submittedAt` as its time. Rows from `inFlightPendingActivities` also carry `provisional` balance
-evidence: immutable signed token changes keyed by each owned input and output. These contributions describe the display
-amount only; no UTxO or reservation view reads them. The rules:
+with the entry's `submittedAt` as its time. Given the account's reward account, the lovelace change also adds the
+entry's direct deposits into that reward account and subtracts its withdrawals from it. That is the change in the
+account's total funds its confirmed activity shows, so the amount stays the same once the transaction confirms: a
+deposit into the own reward account or a withdrawal from it costs the fee alone. `inFlightPendingActivities` passes the
+reward account of the account's first address on the entry's network, the one its confirmed activities are mapped with.
+A writer that derives its own row with `derivePendingActivityFromCbor` counts them only when it passes the reward
+account. The migration sweep's source rows, the multi-delegation migration and the SDK custody submission pass one.
+The sweep's destination row and the wallet migration's delegation row pass none, since their transactions move nothing
+of that account's reward account, and neither does the guest's pull, which has no reward account at hand.
+
+Rows from `inFlightPendingActivities` also carry `provisional` balance evidence: immutable signed token changes keyed by
+each owned input and output, and one for the withdrawals and direct deposits of the reward account. These contributions
+describe the display amount only; no UTxO or reservation view reads them. The rules:
 
 - **Provisional amounts follow ownership.** A child whose submission response arrives before its parent's can initially
   show only its own outputs. Once the parent identifies its input, the row includes that debit. `activities.addActivities`
@@ -359,7 +375,9 @@ this model without changes to the tx-executor or activities contracts.
 - **Direct deposits are recorded, not applied.** An entry records the direct deposits its transaction makes, and no
   view reads them. A deposit into an own reward account leaves the UTxO balance with the inputs that fund it and joins
   the reward balance only when `trackRewardAccountDetails` refetches the details, so the total reads low in between,
-  never high. The Pending row of such a transaction shows the deposited coin as leaving the account.
+  never high. A Pending row derived with the reward account, as the publisher's rows and those of the writers that
+  pass one are, counts the deposited coin as staying in the account, as its confirmed activity does; a row derived
+  without one shows it as leaving the account until the transaction confirms.
 - **A signed subtransaction is not recorded.** A subtransaction the wallet signs for another party to wrap is not a
   submission, so the wallet records nothing for it and its inputs stay offered. The wallet learns of the spend when
   the batch that carries it settles; a transaction built on those inputs in between is refused by the node once the

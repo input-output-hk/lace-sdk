@@ -48,11 +48,11 @@ export type CardanoActivitySecurityMetadata = {
 export type CardanoActivityUtxoMetadata = {
   /**
    * Every outpoint the confirmed transaction spent, NOT only the ones this
-   * account owned: these come straight off the tx body, with no ownership
-   * resolution. Consumers that need "ours" intersect this with the account's
-   * own UTxO set, which filters it for free — see `canTrustFetchAsSettled` in
-   * cardano-sync, which reads an overlap as proof a provider has not yet
-   * applied the transaction.
+   * account owned: these come straight off the tx body, and off the body of
+   * every sub transaction of a batch, with no ownership resolution. Consumers
+   * that need "ours" intersect this with the account's own UTxO set, which
+   * filters it for free — see `canTrustFetchAsSettled` in cardano-sync, which
+   * reads an overlap as proof a provider has not yet applied the transaction.
    *
    * Absent on Pending activities. Empty or absent means UNKNOWN, never "spent
    * nothing": activities persisted before confirmed transactions carried this
@@ -62,7 +62,8 @@ export type CardanoActivityUtxoMetadata = {
   consumedInputs?: Cardano.TxIn[];
   /**
    * Outpoints of the confirmed tx's outputs paying addresses the account
-   * owned at map time. Outpoints, not full outputs: the one consumer
+   * owned at map time, across every level of a batch, each under the id of
+   * the level that produced it. Outpoints, not full outputs: the one consumer
    * (cardano-sync's missing-output staleness proof) tests membership only,
    * and a dApp batch's datum-carrying outputs are storage it never reads.
    * Empty carries no evidence — legacy activity, or nothing paid to us.

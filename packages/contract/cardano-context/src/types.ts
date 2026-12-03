@@ -129,18 +129,44 @@ export interface TxMetadata {
   value: unknown[] | string;
 }
 
+/**
+ * Coin moved into or out of a staking account by a transaction: a direct
+ * deposit pays into the account, a withdrawal takes out of it.
+ */
+export type CardanoAccountMovement = {
+  /** The staking account the coin moves into or out of. */
+  rewardAccount: Cardano.RewardAccount;
+  /** The coin moved, in lovelace. */
+  amount: Cardano.Lovelace;
+  /** Whether the staking account is the one of the account the activity belongs to. */
+  isOwn: boolean;
+};
+
 export type CardanoTransaction = TransactionExtensionMetadata & {
   addrInputs: TxOutputInput[];
   addrOutputs: TxOutputInput[];
   certificates?: Cardano.HydratedCertificate[];
   collateral: Cardano.Lovelace;
   deposit: Cardano.Lovelace;
+  /** Coin paid straight into staking accounts, by every level of a batch; absent when there is none. */
+  directDeposits?: CardanoAccountMovement[];
   donation?: Cardano.Lovelace;
+  /**
+   * Set when the transaction is a batch and none of the inputs of its top
+   * level, which carries the fee, belongs to the account; absent otherwise.
+   */
+  isFeePaidByAnotherParty?: true;
+  /** Metadata entries of every level of a batch, in level order; a label repeats when several levels use it. */
   metadata?: TxMetadata[];
   proposalProcedures?: Cardano.ProposalProcedure[];
   returnedDeposit: Cardano.Lovelace;
+  /** Number of sub transactions when the transaction is a batch; absent otherwise. */
+  subTransactionCount?: number;
   txSummary?: TxSummary[];
+  /** Votes cast by every level of a batch, in level order; absent when there is none. */
   votingProcedures?: Cardano.VotingProcedures;
+  /** Coin taken out of staking accounts, by every level of a batch; absent when there is none. */
+  withdrawals?: CardanoAccountMovement[];
   pools?: TransactionPool[];
 };
 

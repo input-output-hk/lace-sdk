@@ -4,6 +4,7 @@ export { cardanoContextActions, cardanoContextSelectors } from './store';
 export {
   derivePendingActivityFromCbor,
   inFlightTransactionOf,
+  ownStakingNetOf,
   pendingActivityOf,
 } from './store/helpers';
 export { extractUniqueStakeKeys } from './store/helpers/extract-unique-stake-keys';

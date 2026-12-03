@@ -5,12 +5,9 @@ import { AssetId } from '../Cardano';
 import { computeImplicitCoin, isPhase2ValidationErrTx } from '../Cardano/util';
 import { TimeoutError } from '../errors';
 
+import { getBatchContext } from './batchContext';
 import { coalesceValueQuantities } from './coalesceValueQuantities';
-import {
-  createBatchInputResolver,
-  directDepositsInspector,
-  toMergedBatchView,
-} from './dijkstraBatchUtil';
+import { directDepositsInspector } from './dijkstraBatchUtil';
 import { promiseTimeout } from './promiseTimeout';
 import { subtractValueQuantities } from './subtractValueQuantities';
 import { tryGetAssetInfos } from './tryGetAssetInfos';
@@ -235,25 +232,6 @@ const getUnaccountedFunds = async ({
 
   return subtractValueQuantities([totalOutputs, totalInputs]);
 };
-
-/**
- * Gets the transaction to inspect and the resolver to resolve its inputs with. A Dijkstra batch is
- * inspected as one flat transaction, whose inputs resolve against the batch's own outputs before
- * the given resolver. Any other transaction is inspected as it is, with the given resolver.
- *
- * @param tx The transaction to inspect.
- * @param inputResolver Resolves the inputs produced outside the batch.
- * @returns The view to inspect and the resolver for its inputs.
- */
-const getBatchContext = (
-  tx: Cardano.Tx,
-  inputResolver: Cardano.InputResolver,
-) => ({
-  resolver: tx.body.subTransactions?.length
-    ? createBatchInputResolver(tx, inputResolver)
-    : inputResolver,
-  view: toMergedBatchView(tx),
-});
 
 const intoAssetInfoWithAmount = async ({
   assetProvider,

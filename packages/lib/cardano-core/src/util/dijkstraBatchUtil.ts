@@ -26,6 +26,11 @@ const nonEmpty = <T>(items: T[]): T[] | undefined =>
  * transaction that carries an id. Hydrated sub transactions carry one; sub transactions of a
  * plain `Tx` do not and are skipped.
  *
+ * The ledger does not allow a level to spend an output of its own batch: every input of every
+ * level must exist before the batch is applied. A valid batch therefore never needs the batch
+ * lookup, and chain history never holds a batch that does. It is kept so that a batch a dApp
+ * hands over for review still shows the value such an input claims, instead of an unresolved one.
+ *
  * @param tx The batch transaction whose outputs are resolved first.
  * @param fallbackResolver Resolves inputs produced outside the batch. Without one they resolve to null.
  * @returns An input resolver aware of the outputs of the batch.
@@ -59,9 +64,11 @@ export const createBatchInputResolver = (
  * Merges a CIP-0118 batch into a single flat transaction view for value arithmetic, since no
  * level of a batch balances on its own. Inputs, outputs, mint, certificates, withdrawals, direct
  * deposits and proposal procedures are combined across the top level and every sub transaction,
- * donations are summed, witness scripts are pooled, and the sub transactions are cleared. An
- * intra-batch spend cancels out because both the output it spends and the input spending it stay
- * in the view.
+ * donations are summed, witness scripts are pooled, and the sub transactions are cleared.
+ *
+ * A level cannot spend an output of its own batch, the ledger checks every input against the
+ * UTxO set from before the batch. An invalid batch that does so still nets to zero here, because
+ * both the output and the input spending it stay in the view.
  *
  * Every other field (fee, collateral, validity interval, guards, voting procedures, auxiliary
  * data and the id) is the top level transaction's. The view is meant for inspection only and

@@ -105,30 +105,40 @@ export const mapTransactionToActivity = ({
     enabledExtensionActivities,
   );
 
+  const levels: Pick<Cardano.HydratedSubTransaction, 'body' | 'id'>[] = [
+    txDetails,
+    ...(txDetails.body.subTransactions ?? []),
+  ];
+
   // What the chain actually consumed, unresolved: consumers that care about
   // ownership intersect this with the account's own UTxO set, which does that
   // filtering for free. Load-bearing for `canTrustFetchAsSettled` in
   // cardano-sync, which reads a still-present outpoint as proof the provider has
   // not applied this transaction — so it must be what was really spent, and
-  // complete for the tx rather than narrowed to what looks relevant here.
+  // complete for the tx rather than narrowed to what looks relevant here. For a
+  // batch that is the inputs of the top level and of every sub transaction: the
+  // chain applies every level or none.
   //
   // `inputSource` decides which list that is. A transaction that failed phase-2
   // validation consumed its COLLATERALS; its `body.inputs` were never spent and
   // legitimately stay in the account's UTxO set, so recording them would leave
   // a consumer withholding forever against a provider that is reporting them
-  // correctly.
+  // correctly. A batch that failed phase-2 applied none of its levels, so the
+  // inputs of its sub transactions were never spent either.
   const spentOutpoints = (
     txDetails.inputSource === Cardano.InputSource.collaterals
       ? txDetails.body.collaterals ?? []
-      : txDetails.body.inputs
+      : levels.flatMap(({ body }) => body.inputs)
   ).map(({ txId, index }) => ({ txId, index }));
 
   // Semantics on `CardanoActivityUtxoMetadata.producedOwnOutpoints`.
-  // Indexed per on-chain position BEFORE filtering. A phase-2 failure's only
-  // materialised output is its collateral return, whose ledger index the
-  // hydrated body cannot carry — `collateralReturnIndex` does; without it,
-  // record no evidence rather than a wrong outpoint (empty falls through per
-  // the field's contract).
+  // Indexed per on-chain position BEFORE filtering. Every level of a batch
+  // creates its outputs under its own id, so each outpoint carries the id of
+  // the level that produced it and its position in that level. A phase-2
+  // failure's only materialised output is its collateral return, whose ledger
+  // index the hydrated body cannot carry — `collateralReturnIndex` does;
+  // without it, record no evidence rather than a wrong outpoint (empty falls
+  // through per the field's contract).
   const producedOwnOutpoints: Cardano.TxIn[] = (() => {
     const ownAddresses = new Set<string>(accountAddresses);
     if (txDetails.inputSource === Cardano.InputSource.collaterals) {
@@ -139,8 +149,10 @@ export const mapTransactionToActivity = ({
         ? [{ txId: txDetails.id, index: txDetails.collateralReturnIndex }]
         : [];
     }
-    return txDetails.body.outputs.flatMap((output, index) =>
-      ownAddresses.has(output.address) ? [{ txId: txDetails.id, index }] : [],
+    return levels.flatMap(({ id, body }) =>
+      body.outputs.flatMap((output, index) =>
+        ownAddresses.has(output.address) ? [{ txId: id, index }] : [],
+      ),
     );
   })();
 
@@ -151,6 +163,7 @@ export const mapTransactionToActivity = ({
         rewardAccount: ownRewardAccount,
         protocolParameters,
         txBody: txDetails.body,
+        inputSource: txDetails.inputSource,
         summary,
       });
 

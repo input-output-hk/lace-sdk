@@ -6,7 +6,10 @@ import { BigNumber, HexBytes } from '@lace-lib/util';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { derivePendingActivityFromCbor } from '../../../src/store/helpers/derive-pending-activity-from-cbor';
-import { CardanoPaymentAddress } from '../../../src/types';
+import {
+  CardanoPaymentAddress,
+  CardanoRewardAccount,
+} from '../../../src/types';
 import {
   controlUtxo,
   custodyAddress,
@@ -434,6 +437,104 @@ describe('derivePendingActivityFromCbor', () => {
     it('is absent when the row has no feature metadata', () => {
       expect(derive()).toBeDefined();
       expect(derive()).not.toHaveProperty('blockchainSpecific');
+    });
+  });
+
+  describe('with the reward account of the account', () => {
+    const OWN_REWARD_ACCOUNT = Cardano.RewardAccount(
+      'stake_test1up7pvfq8zn4quy45r2g572290p9vf99mr9tn7r9xrgy2l2qdsf58d',
+    );
+    const FOREIGN_REWARD_ACCOUNT = Cardano.RewardAccount(
+      'stake_test1upjghly04re6yrr3nh3ntp9en3p5flnxh2yf6camc3vfhwg6dhc5w',
+    );
+    const accountUtxo = utxo({
+      txId: PREV_TX_ID,
+      index: 0,
+      address: Cardano.PaymentAddress(OWN_ADDRESS),
+      value: { coins: 10_000_000n },
+    });
+    const lovelace = (amount: bigint) => [
+      { tokenId: TokenId('lovelace'), amount: BigNumber(amount) },
+    ];
+
+    /** Spends the own input into own change of `change` lovelace. */
+    const derive = (
+      change: bigint,
+      body: Partial<Cardano.TxBody>,
+      rewardAccount?: Cardano.RewardAccount,
+    ) =>
+      derivePendingActivityFromCbor({
+        serializedTx: buildTxCbor(
+          makeCoreTx({
+            inputs: [{ txId: PREV_TX_ID, index: 0 }],
+            outputs: [
+              {
+                address: Cardano.PaymentAddress(OWN_ADDRESS),
+                value: { coins: change },
+              },
+            ],
+            fee: 200_000n,
+            ...body,
+          }),
+        ),
+        accountId: ACCOUNT_ID,
+        accountAddresses: [OWN_ADDRESS],
+        accountUtxos: [accountUtxo],
+        ...(rewardAccount && {
+          rewardAccount: CardanoRewardAccount(rewardAccount),
+        }),
+      })?.tokenBalanceChanges;
+
+    const depositInto = (stakeAddress: Cardano.RewardAccount) => ({
+      directDeposits: [{ stakeAddress, quantity: 2_000_000n }],
+    });
+    const withdrawalFrom = (stakeAddress: Cardano.RewardAccount) => ({
+      withdrawals: [{ stakeAddress, quantity: 3_000_000n }],
+    });
+
+    it('shows only the fee for a deposit into the own reward account that own inputs fund', () => {
+      expect(
+        derive(7_800_000n, depositInto(OWN_REWARD_ACCOUNT), OWN_REWARD_ACCOUNT),
+      ).toEqual(lovelace(-200_000n));
+    });
+
+    it('shows a deposit into a foreign reward account as leaving the account', () => {
+      expect(
+        derive(
+          7_800_000n,
+          depositInto(FOREIGN_REWARD_ACCOUNT),
+          OWN_REWARD_ACCOUNT,
+        ),
+      ).toEqual(lovelace(-2_200_000n));
+    });
+
+    it('shows only the fee for a withdrawal from the own reward account', () => {
+      expect(
+        derive(
+          12_800_000n,
+          withdrawalFrom(OWN_REWARD_ACCOUNT),
+          OWN_REWARD_ACCOUNT,
+        ),
+      ).toEqual(lovelace(-200_000n));
+    });
+
+    it('leaves the row as it is for a withdrawal from another reward account', () => {
+      expect(
+        derive(
+          12_800_000n,
+          withdrawalFrom(FOREIGN_REWARD_ACCOUNT),
+          OWN_REWARD_ACCOUNT,
+        ),
+      ).toEqual(lovelace(2_800_000n));
+    });
+
+    it('counts neither a deposit nor a withdrawal without a reward account', () => {
+      expect(derive(7_800_000n, depositInto(OWN_REWARD_ACCOUNT))).toEqual(
+        lovelace(-2_200_000n),
+      );
+      expect(derive(12_800_000n, withdrawalFrom(OWN_REWARD_ACCOUNT))).toEqual(
+        lovelace(2_800_000n),
+      );
     });
   });
 

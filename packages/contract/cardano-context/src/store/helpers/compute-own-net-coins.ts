@@ -14,8 +14,14 @@ type ComputeOwnNetCoinsParams = {
   >;
   txBody: Pick<
     Cardano.HydratedTxBody,
-    'certificates' | 'inputs' | 'outputs' | 'withdrawals'
+    | 'certificates'
+    | 'directDeposits'
+    | 'inputs'
+    | 'outputs'
+    | 'subTransactions'
+    | 'withdrawals'
   >;
+  inputSource: Cardano.InputSource;
   summary: Pick<
     TransactionSummaryInspection,
     'coins' | 'resolvedInputs' | 'returnedDeposit' | 'unresolved'
@@ -53,8 +59,17 @@ const otherPartiesImplicitCoin = ({
  * input resolved. Non-positive means the transaction is outgoing.
  *
  * Follows the SDK's convention of counting a change in TOTAL funds, so own
- * outputs less own inputs less own withdrawals: withdrawn rewards move between
- * two of the account's own buckets and are not a gain.
+ * outputs and own direct deposits less own inputs less own withdrawals:
+ * withdrawn rewards move between two of the account's own buckets and are not
+ * a gain, and coin deposited straight into the reward account is one.
+ *
+ * A batch is counted as the inspector counts it, across the top level and
+ * every sub transaction, since no level of a batch balances on its own.
+ *
+ * A transaction that failed phase-2 validation moved its collateral and
+ * nothing else: no level's declared inputs were spent and no declared output
+ * was created. `summary.coins` already reports the forfeited collateral for
+ * it, so that is returned as it is.
  *
  * `summary.coins` subtracts an input's value only once the inspector resolves
  * that input, so an own input whose lookup failed is never subtracted and a
@@ -93,9 +108,22 @@ export const computeOwnNetCoins = ({
   accountAddresses,
   rewardAccount,
   protocolParameters,
-  txBody: { certificates, inputs, outputs, withdrawals },
+  txBody,
+  inputSource,
   summary: { coins, resolvedInputs, returnedDeposit, unresolved },
 }: ComputeOwnNetCoinsParams): Cardano.Lovelace => {
+  if (inputSource === Cardano.InputSource.collaterals) return coins;
+
+  const levels = [
+    txBody,
+    ...(txBody.subTransactions ?? []).map(({ body }) => body),
+  ];
+  const certificates = levels.flatMap(level => level.certificates ?? []);
+  const inputs = levels.flatMap(level => level.inputs);
+  const outputs = levels.flatMap(level => level.outputs);
+  const withdrawals = levels.flatMap(level => level.withdrawals ?? []);
+  const directDeposits = levels.flatMap(level => level.directDeposits ?? []);
+
   const ownAddresses = new Set(accountAddresses);
   const isOwn = ({ address }: { address: Cardano.PaymentAddress }) =>
     ownAddresses.has(address);
@@ -103,11 +131,14 @@ export const computeOwnNetCoins = ({
   const ownOutputs = BigIntMath.sum(
     outputs.filter(isOwn).map(({ value }) => value.coins),
   );
-  const ownWithdrawals = BigIntMath.sum(
-    (withdrawals ?? [])
-      .filter(({ stakeAddress }) => stakeAddress === rewardAccount)
-      .map(({ quantity }) => quantity),
-  );
+  const ownQuantity = (entries: Cardano.Withdrawal[]): bigint =>
+    BigIntMath.sum(
+      entries
+        .filter(({ stakeAddress }) => stakeAddress === rewardAccount)
+        .map(({ quantity }) => quantity),
+    );
+  const ownWithdrawals = ownQuantity(withdrawals);
+  const ownDirectDeposits = ownQuantity(directDeposits);
   const ownResolvedInputs = BigIntMath.sum(
     resolvedInputs.filter(isOwn).map(({ value }) => value.coins),
   );
@@ -132,7 +163,8 @@ export const computeOwnNetCoins = ({
     : 0n;
 
   const fromFirstPass =
-    ownOutputs -
+    ownOutputs +
+    ownDirectDeposits -
     ownWithdrawals -
     ownResolvedInputs -
     // An input is never worth less than nothing: a negative shortfall would be

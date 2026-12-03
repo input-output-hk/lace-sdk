@@ -744,6 +744,215 @@ describe('publishInFlightActivities', () => {
     );
   });
 
+  describe('for an account whose addresses name its reward account', () => {
+    const FEE = 200_000n;
+    const DEPOSIT = 2_000_000n;
+    const WITHDRAWAL = 3_000_000n;
+    const FOREIGN_ADDRESS_WITH_STAKE =
+      'addr_test1qqt3r9kd56aq9ajynjkz8hdfw3kc0pcv3tpzug8azxls62tvvz7nw9gmznn65g4ksrrfvyzhz52knc3mqxdyya47gz2qmcjmcq';
+    const REWARD_ACCOUNT_A = Cardano.RewardAccount(
+      'stake_test1up7pvfq8zn4quy45r2g572290p9vf99mr9tn7r9xrgy2l2qdsf58d',
+    );
+    const REWARD_ACCOUNT_B = Cardano.RewardAccount(
+      'stake_test1upjghly04re6yrr3nh3ntp9en3p5flnxh2yf6camc3vfhwg6dhc5w',
+    );
+    const FOREIGN_REWARD_ACCOUNT = Cardano.RewardAccount.fromCredential(
+      Cardano.Address.fromBech32(FOREIGN_ADDRESS_WITH_STAKE)
+        .asBase()!
+        .getStakeCredential(),
+      Cardano.NetworkId.Testnet,
+    );
+
+    const stakingAddressEntry = (
+      accountId: AccountId,
+      address: Cardano.PaymentAddress,
+      rewardAccount: Cardano.RewardAccount,
+    ): AnyAddress => ({
+      ...addressEntry(accountId, address),
+      data: { ...Cardano.ChainIds.Preprod, rewardAccount },
+    });
+    const STAKING_ADDRESSES = [
+      stakingAddressEntry(KEY_A.accountId, ADDRESS_A, REWARD_ACCOUNT_A),
+      stakingAddressEntry(KEY_B.accountId, ADDRESS_B, REWARD_ACCOUNT_B),
+    ];
+
+    /** Account A's input, spent into its own change and a deposit. */
+    const depositInto = (
+      stakeAddress: Cardano.RewardAccount,
+    ): DecodedInFlightTransaction => {
+      const spend = entry({
+        consumedInputs: [input(0)],
+        payments: [[ADDRESS_A, 10_000_000n - DEPOSIT - FEE]],
+      });
+      return {
+        ...spend,
+        effects: {
+          ...spend.effects,
+          directDeposits: [{ stakeAddress, quantity: DEPOSIT }],
+        },
+      };
+    };
+
+    /** Account A's input and the rewards withdrawn, spent into its own change. */
+    const withdrawalFrom = (
+      stakeAddress: Cardano.RewardAccount,
+    ): DecodedInFlightTransaction => {
+      const spend = entry({
+        consumedInputs: [input(0)],
+        payments: [[ADDRESS_A, 10_000_000n + WITHDRAWAL - FEE]],
+      });
+      return {
+        ...spend,
+        effects: {
+          ...spend.effects,
+          withdrawals: [{ stakeAddress, quantity: WITHDRAWAL }],
+        },
+      };
+    };
+
+    it('publishes only the fee for a deposit into the own reward account, and the reducer keeps it', () => {
+      const emitted = expectPublication({
+        accounts: [KEY_A, KEY_B],
+        inFlight: constant(inFlightOf(depositInto(REWARD_ACCOUNT_A))),
+        ownership: constant(SPENT_BY_A),
+        addresses: constant(STAKING_ADDRESSES),
+        expected: 'a',
+        values: { a: added(pendingRow(KEY_A.accountId, -FEE)) },
+      });
+
+      const state = emitted.reduce(
+        activitiesReducers.activities,
+        activitiesReducers.activities(undefined, { type: 'init' }),
+      );
+      expect(state.activities[KEY_A.accountId][0]).toStrictEqual({
+        ...pendingRow(KEY_A.accountId, -FEE),
+        provisional: {
+          [`output:${TX}#0`]: pendingRow(
+            KEY_A.accountId,
+            10_000_000n - DEPOSIT - FEE,
+          ).tokenBalanceChanges,
+          [`input:${PREVIOUS_TX}#0`]: pendingRow(KEY_A.accountId, -10_000_000n)
+            .tokenBalanceChanges,
+          [`rewardAccount:${REWARD_ACCOUNT_A}`]: pendingRow(
+            KEY_A.accountId,
+            DEPOSIT,
+          ).tokenBalanceChanges,
+        },
+      });
+    });
+
+    it('publishes a deposit into a foreign reward account as leaving the account', () => {
+      expectPublication({
+        accounts: [KEY_A, KEY_B],
+        inFlight: constant(inFlightOf(depositInto(FOREIGN_REWARD_ACCOUNT))),
+        ownership: constant(SPENT_BY_A),
+        addresses: constant(STAKING_ADDRESSES),
+        expected: 'a',
+        values: { a: added(pendingRow(KEY_A.accountId, -(DEPOSIT + FEE))) },
+      });
+    });
+
+    it('publishes only the fee for a withdrawal from the own reward account', () => {
+      expectPublication({
+        accounts: [KEY_A, KEY_B],
+        inFlight: constant(inFlightOf(withdrawalFrom(REWARD_ACCOUNT_A))),
+        ownership: constant(SPENT_BY_A),
+        addresses: constant(STAKING_ADDRESSES),
+        expected: 'a',
+        values: { a: added(pendingRow(KEY_A.accountId, -FEE)) },
+      });
+    });
+
+    it('publishes a withdrawal from a foreign reward account as it did', () => {
+      expectPublication({
+        accounts: [KEY_A, KEY_B],
+        inFlight: constant(inFlightOf(withdrawalFrom(FOREIGN_REWARD_ACCOUNT))),
+        ownership: constant(SPENT_BY_A),
+        addresses: constant(STAKING_ADDRESSES),
+        expected: 'a',
+        values: { a: added(pendingRow(KEY_A.accountId, WITHDRAWAL - FEE)) },
+      });
+    });
+
+    it('publishes nothing to an own account the transaction touches only through its reward account', () => {
+      expectPublication({
+        accounts: [KEY_A, KEY_B],
+        inFlight: constant(inFlightOf(depositInto(REWARD_ACCOUNT_B))),
+        ownership: constant(SPENT_BY_A),
+        addresses: constant(STAKING_ADDRESSES),
+        expected: 'a',
+        values: { a: added(pendingRow(KEY_A.accountId, -(DEPOSIT + FEE))) },
+      });
+    });
+
+    it('adds the reward account contribution to a held row once the addresses name the reward account', () => {
+      const withoutRewardAccount = {
+        ...pendingRow(KEY_A.accountId, -(DEPOSIT + FEE)),
+        provisional: {
+          [`output:${TX}#0`]: pendingRow(
+            KEY_A.accountId,
+            10_000_000n - DEPOSIT - FEE,
+          ).tokenBalanceChanges,
+          [`input:${PREVIOUS_TX}#0`]: pendingRow(KEY_A.accountId, -10_000_000n)
+            .tokenBalanceChanges,
+        },
+      };
+      const emitted = expectPublication({
+        accounts: [KEY_A, KEY_B],
+        inFlight: constant(inFlightOf(depositInto(REWARD_ACCOUNT_A))),
+        ownership: constant(SPENT_BY_A),
+        addresses: {
+          marble: 'a--b',
+          values: { a: ADDRESSES, b: STAKING_ADDRESSES },
+        },
+        activities: {
+          marble: 'a-b',
+          values: { a: {}, b: { [KEY_A.accountId]: [withoutRewardAccount] } },
+        },
+        expected: 'a--b',
+        values: {
+          a: added(pendingRow(KEY_A.accountId, -(DEPOSIT + FEE))),
+          b: added(pendingRow(KEY_A.accountId, -FEE)),
+        },
+      });
+
+      expect(emitted[0].payload.activities[0]).toStrictEqual(
+        withoutRewardAccount,
+      );
+      const state = emitted.reduce(
+        activitiesReducers.activities,
+        activitiesReducers.activities(undefined, { type: 'init' }),
+      );
+      expect(state.activities[KEY_A.accountId][0]).toStrictEqual({
+        ...pendingRow(KEY_A.accountId, -FEE),
+        provisional: {
+          ...withoutRewardAccount.provisional,
+          [`rewardAccount:${REWARD_ACCOUNT_A}`]: pendingRow(
+            KEY_A.accountId,
+            DEPOSIT,
+          ).tokenBalanceChanges,
+        },
+      });
+    });
+
+    it('counts neither a deposit nor a withdrawal while the addresses name no reward account', () => {
+      expectPublication({
+        accounts: [KEY_A, KEY_B],
+        inFlight: constant(inFlightOf(depositInto(REWARD_ACCOUNT_A))),
+        ownership: constant(SPENT_BY_A),
+        expected: 'a',
+        values: { a: added(pendingRow(KEY_A.accountId, -(DEPOSIT + FEE))) },
+      });
+      expectPublication({
+        accounts: [KEY_A, KEY_B],
+        inFlight: constant(inFlightOf(withdrawalFrom(REWARD_ACCOUNT_A))),
+        ownership: constant(SPENT_BY_A),
+        expected: 'a',
+        values: { a: added(pendingRow(KEY_A.accountId, WITHDRAWAL - FEE)) },
+      });
+    });
+  });
+
   describe('for a transaction a tx-executor flow records without a row of its own', () => {
     const FEE = 180_000n;
     const DEPOSIT = 2_000_000n;
