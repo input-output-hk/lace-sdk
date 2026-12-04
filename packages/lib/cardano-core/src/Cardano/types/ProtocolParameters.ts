@@ -189,8 +189,8 @@ type NewProtocolParamsInDijkstra = {
   perasBootstrapRound: number | null;
   /** Safety margin added to the 75% Peras quorum threshold, between 0 and 0.25. */
   perasQuorumThresholdSafetyMargin: string;
-  /** Fee in lovelace per multi-asset policy in the values of the reference inputs of a transaction. */
-  refInputsCostPerMultiAssetPolicy: number;
+  /** Fee in lovelace per multi-asset byte in the values of the reference inputs of a transaction. */
+  refInputsCostPerMultiAssetByte: number;
   /** Fee in lovelace per datum byte in the reference inputs of a transaction. */
   refInputsCostPerDatumByte: number;
 };

@@ -234,6 +234,42 @@ describe('nativeScriptWitnesses', () => {
       ).toEqual([script, otherScript]);
     });
 
+    it('adds the scripts the outputs the batch creates carry, each once', () => {
+      const carrying = (scriptReference: Cardano.Script): Cardano.TxOut =>
+        ({ scriptReference } as unknown as Cardano.TxOut);
+      const thirdScript: Cardano.Script = {
+        __type: Cardano.ScriptType.Native,
+        kind: Cardano.NativeScriptKind.RequireAllOf,
+        scripts: [script, otherScript],
+      } as Cardano.Script;
+
+      expect(
+        batchWitnessScripts(
+          {
+            ...body,
+            outputs: [carrying(script)],
+            collateralReturn: carrying(otherScript),
+            subTransactions: [
+              {
+                body: { inputs: [], outputs: [carrying(thirdScript)] },
+                witness: { signatures: new Map() },
+              },
+            ],
+          } as unknown as Cardano.TxBody,
+          [script],
+        ),
+      ).toEqual([script, otherScript, thirdScript]);
+      expect(
+        batchWitnessScripts(
+          {
+            inputs: [],
+            outputs: [carrying(script)],
+          } as unknown as Cardano.SubTransactionBody,
+          undefined,
+        ),
+      ).toEqual([script]);
+    });
+
     it('keeps the given scripts of a body without sub transactions', () => {
       expect(batchWitnessScripts(body, undefined)).toEqual([]);
     });

@@ -171,7 +171,7 @@ export class ProtocolParamUpdate {
   #perasTargetCommitteeSize: number | undefined;
   #perasBootstrapRound: number | null | undefined;
   #perasQuorumThresholdSafetyMargin: UnitInterval | undefined;
-  #refInputsCostPerMultiAssetPolicy: Cardano.Lovelace | undefined;
+  #refInputsCostPerMultiAssetByte: Cardano.Lovelace | undefined;
   #refInputsCostPerDatumByte: Cardano.Lovelace | undefined;
   #originalBytes: HexBlob | undefined = undefined;
 
@@ -239,7 +239,7 @@ export class ProtocolParamUpdate {
     //   , ? 52: uint .size 2           ; peras target committee size
     //   , ? 53: nil / uint .size 4     ; peras bootstrap round
     //   , ? 54: unit_interval          ; peras quorum threshold safety margin
-    //   , ? 55: coin                   ; minfee per multi-asset policy id in reference inputs
+    //   , ? 55: coin                   ; minfee per multi-asset byte in reference inputs
     //   , ? 56: coin                   ; minfee per datum byte in reference inputs
     //   }
     writer.writeStartMap(this.#getMapSize());
@@ -595,9 +595,9 @@ export class ProtocolParamUpdate {
       );
     }
 
-    if (this.#refInputsCostPerMultiAssetPolicy !== undefined) {
+    if (this.#refInputsCostPerMultiAssetByte !== undefined) {
       writer.writeInt(55n);
-      writer.writeInt(this.#refInputsCostPerMultiAssetPolicy);
+      writer.writeInt(this.#refInputsCostPerMultiAssetByte);
     }
 
     if (this.#refInputsCostPerDatumByte !== undefined) {
@@ -902,7 +902,7 @@ export class ProtocolParamUpdate {
           );
           break;
         case 55n:
-          params.#refInputsCostPerMultiAssetPolicy = reader.readInt();
+          params.#refInputsCostPerMultiAssetByte = reader.readInt();
           break;
         case 56n:
           params.#refInputsCostPerDatumByte = reader.readInt();
@@ -1024,9 +1024,9 @@ export class ProtocolParamUpdate {
         this.#refInputsCostPerDatumByte !== undefined
           ? Number(this.#refInputsCostPerDatumByte)
           : undefined,
-      refInputsCostPerMultiAssetPolicy:
-        this.#refInputsCostPerMultiAssetPolicy !== undefined
-          ? Number(this.#refInputsCostPerMultiAssetPolicy)
+      refInputsCostPerMultiAssetByte:
+        this.#refInputsCostPerMultiAssetByte !== undefined
+          ? Number(this.#refInputsCostPerMultiAssetByte)
           : undefined,
       refScriptCostStride: this.#refScriptCostStride,
       stakeKeyDeposit:
@@ -1183,9 +1183,9 @@ export class ProtocolParamUpdate {
             Number(parametersUpdate.perasQuorumThresholdSafetyMargin),
           )
         : undefined;
-    params.#refInputsCostPerMultiAssetPolicy =
-      parametersUpdate.refInputsCostPerMultiAssetPolicy !== undefined
-        ? BigInt(parametersUpdate.refInputsCostPerMultiAssetPolicy)
+    params.#refInputsCostPerMultiAssetByte =
+      parametersUpdate.refInputsCostPerMultiAssetByte !== undefined
+        ? BigInt(parametersUpdate.refInputsCostPerMultiAssetByte)
         : undefined;
     params.#refInputsCostPerDatumByte =
       parametersUpdate.refInputsCostPerDatumByte !== undefined
@@ -2348,24 +2348,24 @@ export class ProtocolParamUpdate {
   }
 
   /**
-   * Sets the fee charged for every multi-asset policy in the values of the reference inputs of a transaction.
+   * Sets the fee charged for every multi-asset byte in the values of the reference inputs of a transaction.
    *
-   * @param refInputsCostPerMultiAssetPolicy The fee per policy in lovelace.
+   * @param refInputsCostPerMultiAssetByte The fee per multi-asset byte in lovelace.
    */
-  setRefInputsCostPerMultiAssetPolicy(
-    refInputsCostPerMultiAssetPolicy: Cardano.Lovelace,
+  setRefInputsCostPerMultiAssetByte(
+    refInputsCostPerMultiAssetByte: Cardano.Lovelace,
   ): void {
-    this.#refInputsCostPerMultiAssetPolicy = refInputsCostPerMultiAssetPolicy;
+    this.#refInputsCostPerMultiAssetByte = refInputsCostPerMultiAssetByte;
     this.#originalBytes = undefined;
   }
 
   /**
-   * Gets the fee charged for every multi-asset policy in the reference inputs of a transaction.
+   * Gets the fee charged for every multi-asset byte in the values of the reference inputs of a transaction.
    *
-   * @returns The fee per policy in lovelace, or undefined if not set.
+   * @returns The fee per multi-asset byte in lovelace, or undefined if not set.
    */
-  refInputsCostPerMultiAssetPolicy(): Cardano.Lovelace | undefined {
-    return this.#refInputsCostPerMultiAssetPolicy;
+  refInputsCostPerMultiAssetByte(): Cardano.Lovelace | undefined {
+    return this.#refInputsCostPerMultiAssetByte;
   }
 
   /**
@@ -2451,7 +2451,7 @@ export class ProtocolParamUpdate {
     if (this.#perasTargetCommitteeSize !== undefined) ++mapSize;
     if (this.#perasBootstrapRound !== undefined) ++mapSize;
     if (this.#perasQuorumThresholdSafetyMargin !== undefined) ++mapSize;
-    if (this.#refInputsCostPerMultiAssetPolicy !== undefined) ++mapSize;
+    if (this.#refInputsCostPerMultiAssetByte !== undefined) ++mapSize;
     if (this.#refInputsCostPerDatumByte !== undefined) ++mapSize;
 
     return mapSize;

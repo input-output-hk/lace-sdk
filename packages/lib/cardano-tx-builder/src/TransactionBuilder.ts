@@ -18,6 +18,12 @@ import {
   collateralFieldsForFee,
   selectCollateralInputs,
 } from './collateral';
+import {
+  createdOutputs,
+  outputScripts,
+  readsCreatedOutputScripts,
+  subTransactionOutputs,
+} from './created-output-scripts';
 import { batchScriptUsage } from './fees';
 import { LargeFirstCoinSelector } from './input-selection/LargeFirstCoinSelector';
 import { RoundRobinRandomCoinSelector } from './input-selection/RoundRobinRandomCoinSelector';
@@ -1495,6 +1501,7 @@ export class TransactionBuilder {
       ...this.subTransactions.flatMap(
         subTransaction => subTransaction.witnessSet().toCore().scripts ?? [],
       ),
+      ...this.createdOutputScripts(this.transaction.toCore().body),
     ];
     for (const subTransaction of this.subTransactions) {
       const { requiredTopLevelGuards = [] } = subTransaction.body().toCore();
@@ -1568,12 +1575,30 @@ export class TransactionBuilder {
   }
 
   /**
+   * The reference scripts of the outputs the batch creates, which from
+   * Dijkstra every level of it can use: those of the outputs and of the
+   * collateral return of `body`, and of the outputs of the sub transactions.
+   * Empty before Dijkstra (see {@link readsCreatedOutputScripts}).
+   */
+  private createdOutputScripts(
+    body: Pick<Cardano.TxBody, 'collateralReturn' | 'outputs'>,
+  ): Cardano.Script[] {
+    if (!readsCreatedOutputScripts(this.params)) return [];
+    return outputScripts([
+      ...createdOutputs(body),
+      ...subTransactionOutputs(this.subTransactions),
+    ]);
+  }
+
+  /**
    * The Plutus scripts the batch provides besides the ones the transaction
    * attaches, as the ledger pools them: the ones the outputs of `spent`, of
    * the reference inputs and of the inputs the sub transactions spend and
-   * reference carry, and the ones the sub transactions attach.
+   * reference carry, the ones the sub transactions attach, and the ones the
+   * outputs the batch creates carry (see {@link createdOutputScripts}).
    */
   private providedPlutusScripts(
+    body: Pick<Cardano.TxBody, 'collateralReturn' | 'outputs'>,
     spent: readonly Cardano.Utxo[],
   ): Cardano.PlutusScript[] {
     return [
@@ -1587,6 +1612,7 @@ export class TransactionBuilder {
           Cardano.isPlutusScript,
         ),
       ),
+      ...this.createdOutputScripts(body).filter(Cardano.isPlutusScript),
     ];
   }
 
@@ -1595,11 +1621,12 @@ export class TransactionBuilder {
    * ones it attaches and the ones {@link providedPlutusScripts} pools.
    */
   private availablePlutusScripts(
+    body: Pick<Cardano.TxBody, 'collateralReturn' | 'outputs'>,
     spent: readonly Cardano.Utxo[],
   ): Cardano.PlutusScript[] {
     return [
       ...this.scripts.filter(Cardano.isPlutusScript),
-      ...this.providedPlutusScripts(spent),
+      ...this.providedPlutusScripts(body, spent),
     ];
   }
 
@@ -1613,7 +1640,7 @@ export class TransactionBuilder {
     const needed = new Set(
       this.scriptPurposes(body, spent).map(({ scriptHash }) => scriptHash),
     );
-    return this.availablePlutusScripts(spent).some(
+    return this.availablePlutusScripts(body, spent).some(
       script =>
         LEGACY_PLUTUS_LANGUAGES.has(script.version) &&
         needed.has(Serialization.Script.fromCore(script).hash()),
@@ -1631,7 +1658,7 @@ export class TransactionBuilder {
     spent: Cardano.Utxo[],
   ): Set<string> {
     const plutusHashes = new Set<string>(
-      this.availablePlutusScripts(spent).map(script =>
+      this.availablePlutusScripts(body, spent).map(script =>
         Serialization.Script.fromCore(script).hash(),
       ),
     );
@@ -1700,7 +1727,7 @@ export class TransactionBuilder {
   ): void {
     assertRedeemersMatchPlutusScripts(
       this.scriptPurposes(body, spent),
-      scriptHashes(this.availablePlutusScripts(spent)),
+      scriptHashes(this.availablePlutusScripts(body, spent)),
     );
   }
 
@@ -1719,30 +1746,62 @@ export class TransactionBuilder {
 
   /**
    * The languages the script data hash covers, as the ledger counts them:
-   * every attached script runs, and a script a spent or reference input
-   * carries counts only when a redeemer runs it.
+   * every attached script runs, and a script the batch provides otherwise
+   * (see {@link providedPlutusScripts}) counts only when a redeemer runs it.
    */
   private usedLanguages(
+    body: Pick<Cardano.TxBody, 'collateralReturn' | 'outputs'>,
     spent: Cardano.Utxo[],
   ): Cardano.PlutusLanguageVersion[] {
     return scriptDataLanguages(
       this.scripts,
-      this.providedPlutusScripts(spent),
+      this.providedPlutusScripts(body, spent),
       redeemedScriptHashes(this.redeemerSources(), spent),
     );
   }
 
   /**
    * The ledger refuses a witness-set script that a spent or reference input
-   * also provides, as an extraneous witness. Scripts the inputs carry never
-   * replace attached ones here, so such a transaction could not be submitted.
-   * Of the spent inputs, only the ones added with `addInput` are known
-   * before balancing.
+   * also provides, as an extraneous witness, and from Dijkstra one that an
+   * output the batch creates provides (see {@link createdOutputScripts}).
+   * Scripts the inputs and the created outputs carry never replace attached
+   * ones here, so such a transaction could not be submitted. Of the spent
+   * inputs, only the ones added with `addInput` are known before balancing.
+   *
+   * The ledger pools the witness scripts of every level against the created
+   * outputs, so a script a sub transaction attaches counts as attached too.
    */
   private assertNoAttachedScriptIsProvided(): void {
     const attachedHashes = new Set(
       this.scripts.map(script => Serialization.Script.fromCore(script).hash()),
     );
+    this.assertNoInputCarries(attachedHashes);
+    const batchAttachedHashes = new Set([
+      ...attachedHashes,
+      ...this.subTransactions.flatMap(subTransaction =>
+        (subTransaction.witnessSet().toCore().scripts ?? []).map(script =>
+          Serialization.Script.fromCore(script).hash(),
+        ),
+      ),
+    ]);
+    if (batchAttachedHashes.size === 0) return;
+    for (const script of this.createdOutputScripts(
+      this.transaction.toCore().body,
+    )) {
+      const hash = Serialization.Script.fromCore(script).hash();
+      if (batchAttachedHashes.has(hash)) {
+        throw new Error(
+          `An output the batch creates carries attached script ${hash}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * @throws For the first input added with `addInput` or reference input
+   *   that carries a script among `attachedHashes`.
+   */
+  private assertNoInputCarries(attachedHashes: ReadonlySet<string>): void {
     if (attachedHashes.size === 0) return;
     const providers = [
       ...this.preSelectedUtxos.map(utxo => ['Input', utxo] as const),
@@ -2006,7 +2065,7 @@ export class TransactionBuilder {
 
     const scriptIntegrityHash = computeConwayScriptDataHash({
       costModels: context.costModels,
-      usedLanguages: this.usedLanguages(resolvedInputs),
+      usedLanguages: this.usedLanguages(balancedTx.body, resolvedInputs),
       redeemers: evaluatedRedeemers,
       datums: this.datums.length > 0 ? this.datums : undefined,
     });

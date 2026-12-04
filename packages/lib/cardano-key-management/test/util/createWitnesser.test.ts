@@ -292,6 +292,49 @@ describe('createBip32Ed25519Witnesser', () => {
       expect(vkeysOf(stubbed.cbor)).toHaveLength(0);
     });
 
+    it('signs with the key of a script only an output the transaction creates carries', async () => {
+      const deploying = new Serialization.Transaction(
+        Serialization.TransactionBody.fromCore({
+          fee: 20_000n,
+          inputs: [],
+          mint: new Map([[mintedBy(script), 1n]]),
+          outputs: [
+            {
+              address: ownAddress.address,
+              scriptReference: script,
+              value: {
+                assets: new Map([[mintedBy(script), 1n]]),
+                coins: 2_000_000n,
+              },
+            },
+          ],
+          validityInterval: {},
+        }),
+        Serialization.TransactionWitnessSet.fromCore({
+          signatures: new Map(),
+        }),
+      );
+
+      const witnessed = await witnesser.witness(deploying, context);
+      const stubbed = await witnesser.witness(deploying, context, {
+        stubSign: true,
+      });
+
+      const vkeys = vkeysOf(witnessed.cbor);
+      expect(vkeys).toHaveLength(1);
+      const [[publicKey, signature]] = vkeys;
+      expect(Crypto.Ed25519PublicKey.fromHex(publicKey).hash().hex()).toBe(
+        script.keyHash,
+      );
+      expect(
+        Crypto.Ed25519PublicKey.fromHex(publicKey).verify(
+          Crypto.Ed25519Signature.fromHex(signature),
+          HexBlob(deploying.getId()),
+        ),
+      ).toBe(true);
+      expect(vkeysOf(stubbed.cbor)).toHaveLength(1);
+    });
+
     describe('in a sub transaction', () => {
       const scriptInput = {
         index: 0,

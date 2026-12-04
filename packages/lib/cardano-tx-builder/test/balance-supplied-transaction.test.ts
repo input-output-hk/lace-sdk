@@ -768,6 +768,31 @@ describe('balanceSuppliedTransaction', () => {
       );
     });
 
+    it('prices the witness of the policy key when an output the transaction creates carries the policy', async () => {
+      const { transaction } = await balance({
+        cbor: suppliedTransaction({
+          mint: new Map([[assetId, 1n]]),
+          outputs: [
+            {
+              address: recipientAddr,
+              value: { coins: 2_000_000n, assets: new Map([[assetId, 1n]]) },
+              scriptReference: policy,
+            },
+          ],
+        }),
+        isOwnKeyHash: keyHash =>
+          keyHash === changeKeyHash || keyHash === policyKeyHash,
+      });
+
+      expect(transaction.toCore().witness.scripts ?? []).toEqual([]);
+      expect([
+        ...getUniqueSignerKeyHashes(transaction.toCore(), walletUtxos),
+      ]).toEqual(expect.arrayContaining([changeKeyHash, policyKeyHash]));
+      expect(transaction.toCore().body.fee).toBeGreaterThanOrEqual(
+        feeWithWitnesses(transaction, 2),
+      );
+    });
+
     it('balances again a transaction whose fee leaves out the witness of the policy key', async () => {
       const { transaction } = await balance({
         cbor: mintingByReference,
@@ -1210,6 +1235,56 @@ describe('balanceSuppliedTransaction', () => {
       );
     });
 
+    it('hashes the language of a script only an output it creates carries, from Dijkstra on', async () => {
+      const deploying = suppliedTransaction(
+        {
+          inputs: [toTxIn(scriptUtxo)],
+          outputs: [
+            {
+              address: recipientAddr,
+              value: { coins: 25_000_000n },
+              scriptReference: dummyScript,
+            },
+          ],
+        },
+        { redeemers: [spendRedeemer] },
+      );
+      const hashOver = (
+        transaction: Serialization.Transaction,
+        usedLanguages: Cardano.PlutusLanguageVersion[],
+      ) =>
+        computeConwayScriptDataHash({
+          costModels,
+          usedLanguages,
+          redeemers: transaction.toCore().witness.redeemers!,
+          datums: undefined,
+        });
+
+      const dijkstra = await balance({
+        cbor: deploying,
+        resolvedUtxos: [scriptUtxo],
+        protocolParameters: {
+          ...protocolParameters,
+          protocolVersion: { major: 12, minor: 0 },
+        },
+      });
+      const conway = await balance({
+        cbor: deploying,
+        resolvedUtxos: [scriptUtxo],
+        protocolParameters: {
+          ...protocolParameters,
+          protocolVersion: { major: 11, minor: 0 },
+        },
+      });
+
+      expect(dijkstra.transaction.toCore().body.scriptIntegrityHash).toBe(
+        hashOver(dijkstra.transaction, [Cardano.PlutusLanguageVersion.V3]),
+      );
+      expect(conway.transaction.toCore().body.scriptIntegrityHash).toBe(
+        hashOver(conway.transaction, []),
+      );
+    });
+
     it('fails with a typed error when the cost model of a language its scripts use is missing', async () => {
       const failure = await balance({
         cbor: scriptSpend(),
@@ -1240,6 +1315,39 @@ describe('balanceSuppliedTransaction', () => {
 
       expect(failure).toBeInstanceOf(CannotBalanceError);
       expect((failure as CannotBalanceError).reason).toBe('collateral');
+    });
+
+    it('refuses to rebuild a collateral return that carries a reference script, from Dijkstra on', async () => {
+      const ownCollateral = walletUtxos[2];
+      const carryingScript = async (major: number) =>
+        balance({
+          cbor: scriptSpend({
+            collaterals: [toTxIn(ownCollateral)],
+            collateralReturn: {
+              address: changeAddr,
+              value: { coins: ownCollateral[1].value.coins - 5_000_000n },
+              scriptReference: dummyScript,
+            },
+            totalCollateral: 5_000_000n,
+          }),
+          resolvedUtxos: [scriptUtxo],
+          protocolParameters: {
+            ...protocolParameters,
+            protocolVersion: { major, minor: 0 },
+          },
+        });
+
+      const failure = await carryingScript(12).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(CannotBalanceError);
+      expect((failure as CannotBalanceError).reason).toBe('collateral');
+      expect((failure as CannotBalanceError).message).toContain(
+        'carries a reference script on its collateral return',
+      );
+      const { transaction } = await carryingScript(11);
+      expect(
+        transaction.toCore().body.collateralReturn?.scriptReference,
+      ).toBeUndefined();
     });
 
     it('refuses its own collateral when it cannot cover the collateral the fee may need', async () => {

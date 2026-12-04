@@ -491,6 +491,75 @@ describe('getUniqueSignerKeyHashes', () => {
       ]).toEqual([nativeKeyHash]);
     });
 
+    it('counts the script an output the batch creates carries, when the body needs it', () => {
+      const resolved = [utxo(scriptInput, scriptAddress(script))];
+      const carrying = (carried: Cardano.Script): Cardano.TxOut =>
+        ({ scriptReference: carried } as unknown as Cardano.TxOut);
+      const tx = txSpending([scriptInput], []);
+
+      expect([...getUniqueSignerKeyHashes(tx, resolved)]).toEqual([]);
+      expect([
+        ...getUniqueSignerKeyHashes(
+          {
+            ...tx,
+            body: {
+              ...tx.body,
+              outputs: [carrying(otherScript)],
+              collateralReturn: carrying(script),
+            },
+          },
+          resolved,
+        ),
+      ]).toEqual([nativeKeyHash]);
+      expect([
+        ...getUniqueSignerKeyHashes(
+          {
+            ...tx,
+            body: {
+              ...tx.body,
+              subTransactions: [
+                {
+                  body: { inputs: [], outputs: [carrying(script)] },
+                  witness: { signatures: new Map() },
+                },
+              ],
+            },
+          } as unknown as Cardano.Tx,
+          resolved,
+        ),
+      ]).toEqual([nativeKeyHash]);
+      expect([
+        ...getUniqueSignerKeyHashes(tx, resolved, [carrying(script)]),
+      ]).toEqual([nativeKeyHash]);
+    });
+
+    it('counts the script an output of the batch carries for a sub transaction that needs it', () => {
+      const resolved = [utxo(scriptInput, scriptAddress(script))];
+      const carrying = (carried: Cardano.Script): Cardano.TxOut =>
+        ({ scriptReference: carried } as unknown as Cardano.TxOut);
+      const spending = (outputs: Cardano.TxOut[]) =>
+        ({
+          body: { inputs: [scriptInput], outputs },
+          witness: { signatures: new Map() },
+        } as unknown as Cardano.SubTransaction);
+
+      expect([
+        ...getUniqueSubTransactionSignerKeyHashes(spending([]), resolved),
+      ]).toEqual([]);
+      expect([
+        ...getUniqueSubTransactionSignerKeyHashes(
+          spending([carrying(script)]),
+          resolved,
+        ),
+      ]).toEqual([nativeKeyHash]);
+      expect([
+        ...getUniqueSubTransactionSignerKeyHashes(spending([]), resolved, [
+          carrying(otherScript),
+          carrying(script),
+        ]),
+      ]).toEqual([nativeKeyHash]);
+    });
+
     it('counts the script an output among the resolved ones carries, when the body needs it', () => {
       const referenced = txIn('ref', 0);
       const [referencedIn, referencedOut] = utxo(

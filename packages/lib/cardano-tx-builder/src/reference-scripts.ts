@@ -16,8 +16,8 @@ const CONWAY_REFERENCE_SCRIPT_COST_STRIDE = 25_600;
 /** Growth of the per-byte price from one tier to the next before Dijkstra makes it a protocol parameter. */
 const CONWAY_REFERENCE_SCRIPT_COST_MULTIPLIER = '1.2';
 
-/** The protocol major version of Dijkstra, whose parameters set the reference-script fee tiers. */
-const DIJKSTRA_PROTOCOL_VERSION = 12;
+/** The protocol major version of Dijkstra. */
+export const DIJKSTRA_PROTOCOL_VERSION = 12;
 
 /** A reference-script fee tier parameter and the value priced in its place when it is missing. */
 export interface ReferenceScriptTierFallback {

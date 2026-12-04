@@ -5,6 +5,7 @@ import {
   accumulateDirectDeposit,
   applyAccountEntries,
 } from './account-entries';
+import { outputScripts } from './created-output-scripts';
 import {
   applyGuards,
   assertGuardDatums,
@@ -493,7 +494,7 @@ export class SubTransactionBuilder {
    * The ledger requires a datum for a Plutus script guard and refuses one
    * for a key hash or native script guard. A datum for a key hash guard is
    * refused here; a script hash guard is checked by {@link build} when the
-   * sub transaction attaches the script or its inputs carry it.
+   * sub transaction attaches the script or its inputs or outputs carry it.
    *
    * @param guard - The key hash or script hash credential to require.
    * @param datum - The datum the guard must be supplied with, for a Plutus
@@ -570,16 +571,18 @@ export class SubTransactionBuilder {
    *   not set, or a redeemer has no execution units and the context
    *   has no evaluator, or the evaluator skips a redeemer.
    * @throws `ExtraneousRedeemerError` When a redeemer runs a script that is
-   *   not a Plutus script the sub transaction attaches or its inputs carry.
+   *   not a Plutus script the sub transaction attaches or its inputs or
+   *   outputs carry.
    * @throws `MissingRedeemerError` When a purpose runs a Plutus script the
-   *   sub transaction attaches or its inputs carry, without a redeemer.
+   *   sub transaction attaches or its inputs or outputs carry, without a
+   *   redeemer.
    * @throws `MissingDatumError` When a spend redeemer spends an output
    *   locked by a datum hash whose datum the sub transaction does not carry.
    * @throws `MalformedGuardDatumError` When a required top level guard is a
    *   native script the sub transaction provides and carries a datum, or a
    *   Plutus script it provides and carries none.
    * @throws `UnsupportedSubTransactionScriptError` When a redeemer runs a
-   *   PlutusV1, PlutusV2 or PlutusV3 script an input carries.
+   *   PlutusV1, PlutusV2 or PlutusV3 script an input or output carries.
    * @returns The unsigned sub transaction.
    */
   public async build(): Promise<Serialization.SubTransaction> {
@@ -597,6 +600,7 @@ export class SubTransactionBuilder {
     assertGuardDatums(this.requiredTopLevelGuards.values(), [
       ...this.scripts,
       ...carriedScripts([...this.spentUtxos, ...this.referenceUtxos]),
+      ...outputScripts(this.outputs),
     ]);
     this.assertRunsNoLegacyScript(body);
 
@@ -640,7 +644,7 @@ export class SubTransactionBuilder {
 
   /**
    * A sub transaction cannot run a PlutusV1, PlutusV2 or PlutusV3 script, so
-   * no redeemer may run one an input carries.
+   * no redeemer may run one an input or output carries.
    *
    * @throws `UnsupportedSubTransactionScriptError` For the first redeemed
    *   purpose, in the ledger's order, whose script is such a script.
@@ -698,9 +702,16 @@ export class SubTransactionBuilder {
     };
   }
 
-  /** The Plutus scripts the spent and reference inputs carry. */
+  /**
+   * The Plutus scripts the spent and reference inputs carry, and the ones
+   * the outputs of the sub transaction carry, which the ledger lets every
+   * level of the batch use.
+   */
   private providedPlutusScripts(): Cardano.PlutusScript[] {
-    return carriedPlutusScripts([...this.spentUtxos, ...this.referenceUtxos]);
+    return [
+      ...carriedPlutusScripts([...this.spentUtxos, ...this.referenceUtxos]),
+      ...outputScripts(this.outputs).filter(Cardano.isPlutusScript),
+    ];
   }
 
   /** The sub transaction body, without its script data hash. */

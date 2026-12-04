@@ -836,6 +836,141 @@ describe('SubTransactionBuilder', () => {
     ).toThrow('Spend redeemer requires an input at a script address');
   });
 
+  it('runs a PlutusV4 script one of its outputs carries, attaching none, and hashes its language', async () => {
+    const subTransaction = await new SubTransactionBuilder()
+      .setPlutusContext({ costModels })
+      .addInput(scriptUtxo, { redeemer: unit, executionUnits: budget })
+      .addOutput({
+        address,
+        value: { coins: 5_000_000n },
+        scriptReference: v4Script,
+      })
+      .build();
+
+    expect(subTransaction.witnessSet().toCore().scripts).toBeUndefined();
+    expect(subTransaction.body().scriptDataHash()).toBe(
+      computeConwayScriptDataHash({
+        costModels,
+        usedLanguages: [Cardano.PlutusLanguageVersion.V4],
+        redeemers: redeemersOf(subTransaction),
+        datums: undefined,
+      }),
+    );
+  });
+
+  it('refuses a Plutus script guard without a datum whose script one of its outputs carries', async () => {
+    await expect(
+      new SubTransactionBuilder()
+        .addInput(keyUtxo)
+        .addOutput({
+          address,
+          value: { coins: 5_000_000n },
+          scriptReference: v4Script,
+        })
+        .requireTopLevelGuard(v4Guard)
+        .build(),
+    ).rejects.toThrow(new MalformedGuardDatumError(v4Guard, v4Script));
+  });
+
+  it('lets the batcher run a script an output of the sub transaction carries, attaching none', async () => {
+    const subTransaction = await new SubTransactionBuilder()
+      .addInput(otherKeyUtxo)
+      .addOutput({
+        address,
+        value: { coins: 4_000_000n },
+        scriptReference: v4Script,
+      })
+      .build();
+    const scriptRewardAccount = Cardano.RewardAccount.fromCredential(
+      { type: Cardano.CredentialType.ScriptHash, hash: v4Hash },
+      Cardano.NetworkId.Testnet,
+    );
+    const batcher = async (major: number) =>
+      new TransactionBuilder(Cardano.NetworkMagics.Preprod, {
+        minFeeCoefficient: 44,
+        minFeeConstant: 155_381,
+        prices: { memory: 0.0577, steps: 0.0000721 },
+        coinsPerUtxoByte: 4310,
+        maxTxSize: 16_384,
+        maxValueSize: 5000,
+        collateralPercentage: 150,
+        maxCollateralInputs: 3,
+        stakeKeyDeposit: 2_000_000,
+        poolDeposit: 500_000_000,
+        minFeeRefScriptCostPerByte: '15',
+        protocolVersion: { major, minor: 0 },
+      })
+        .useCoinSelector(new LargeFirstCoinSelector())
+        .setChangeAddress(address)
+        .setUnspentOutputs([keyUtxo])
+        .setCollateralUtxos([utxoOf('e7', 10_000_000n)])
+        .setCollateralChangeAddress(address)
+        .setPlutusContext({ costModels, txEvaluator: fixedEvaluator() })
+        .addScriptWithdrawal(scriptRewardAccount, 0n, unit)
+        .addSubTransaction(subTransaction, [otherKeyUtxo])
+        .build();
+
+    const tx = await batcher(12);
+    const core = tx.toCore();
+    expect(core.witness.scripts).toBeUndefined();
+    expect(core.body.scriptIntegrityHash).toBe(
+      computeConwayScriptDataHash({
+        costModels,
+        usedLanguages: [Cardano.PlutusLanguageVersion.V4],
+        redeemers: core.witness.redeemers ?? [],
+        datums: undefined,
+      }),
+    );
+    await expect(batcher(11)).rejects.toThrow(ExtraneousRedeemerError);
+  });
+
+  it('refuses a batch whose sub transaction attaches a script a top level output carries, from Dijkstra', async () => {
+    const subTransaction = await new SubTransactionBuilder()
+      .addInput(otherKeyUtxo)
+      .attachScript(nativeScript)
+      .mintAssets(new Map([[Cardano.AssetId(`${nativePolicyId}4e41`), 3n]]))
+      .addOutput({
+        address,
+        value: {
+          coins: 4_000_000n,
+          assets: new Map([[Cardano.AssetId(`${nativePolicyId}4e41`), 3n]]),
+        },
+      })
+      .build();
+    const batcher = async (major: number) =>
+      new TransactionBuilder(Cardano.NetworkMagics.Preprod, {
+        minFeeCoefficient: 44,
+        minFeeConstant: 155_381,
+        prices: { memory: 0.0577, steps: 0.0000721 },
+        coinsPerUtxoByte: 4310,
+        maxTxSize: 16_384,
+        maxValueSize: 5000,
+        collateralPercentage: 150,
+        maxCollateralInputs: 3,
+        stakeKeyDeposit: 2_000_000,
+        poolDeposit: 500_000_000,
+        minFeeRefScriptCostPerByte: '15',
+        protocolVersion: { major, minor: 0 },
+      })
+        .useCoinSelector(new LargeFirstCoinSelector())
+        .setChangeAddress(address)
+        .setUnspentOutputs([keyUtxo])
+        .addOutput({
+          address,
+          value: { coins: 2_000_000n },
+          scriptReference: nativeScript,
+        })
+        .addSubTransaction(subTransaction, [otherKeyUtxo])
+        .build();
+
+    await expect(batcher(12)).rejects.toThrow(
+      `An output the batch creates carries attached script ${Serialization.Script.fromCore(
+        nativeScript,
+      ).hash()}`,
+    );
+    await expect(batcher(11)).resolves.toBeDefined();
+  });
+
   it('builds a sub transaction a batcher carries byte for byte', async () => {
     const subTransaction = await new SubTransactionBuilder()
       .addInput(otherKeyUtxo)

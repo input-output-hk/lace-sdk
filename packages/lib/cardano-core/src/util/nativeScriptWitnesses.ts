@@ -132,9 +132,14 @@ const bodyScriptHashes = (body: WitnessedBody): Set<string> => {
 };
 
 /**
- * Gets the scripts a body can be witnessed with: the given ones, and for a
- * top level body also those its sub transactions carry, since the scripts of
- * a batch witness every level of it. A script given twice counts once.
+ * Gets the scripts a body can be witnessed with: the given ones, the
+ * reference scripts of the outputs it creates, and for a top level body also
+ * those its sub transactions carry and the reference scripts of their
+ * outputs and of its collateral return, since the scripts of a batch witness
+ * every level of it. From Dijkstra the ledger reads a script from an output
+ * the batch creates; before it a script only such an output carries is
+ * missing and the ledger rejects the transaction, so counting it changes no
+ * valid one. A script given twice counts once.
  *
  * @param body The transaction or sub transaction body.
  * @param scripts The scripts of its own witness set and any others known.
@@ -144,12 +149,21 @@ export const batchWitnessScripts = (
   body: WitnessedBody,
   scripts: Script[] | undefined,
 ): Script[] => {
-  const carried =
-    'subTransactions' in body
-      ? (body.subTransactions ?? []).flatMap(
-          ({ witness }) => witness.scripts ?? [],
-        )
-      : [];
+  const subTransactions =
+    'subTransactions' in body ? body.subTransactions ?? [] : [];
+  const createdOutputs = [
+    ...(body.outputs ?? []),
+    ...('collateralReturn' in body && body.collateralReturn
+      ? [body.collateralReturn]
+      : []),
+    ...subTransactions.flatMap(subTransaction => subTransaction.body.outputs),
+  ];
+  const carried = [
+    ...subTransactions.flatMap(({ witness }) => witness.scripts ?? []),
+    ...createdOutputs.flatMap(({ scriptReference }) =>
+      scriptReference ? [scriptReference] : [],
+    ),
+  ];
   if (carried.length === 0) return scripts ?? [];
   const seen = new Set<string>();
   return [...(scripts ?? []), ...carried].filter(script => {

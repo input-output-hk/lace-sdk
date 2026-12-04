@@ -4,6 +4,7 @@ import {
   subtractValueQuantities,
 } from '@lace-lib/cardano-core';
 
+import { subTransactionOutputs } from './created-output-scripts';
 import { minAdaRequired, minFee } from './fees';
 import { getUniqueSignerKeyHashes } from './getUniqueSigners';
 import { transactionImplicitCoin } from './implicit-coin';
@@ -281,6 +282,7 @@ const runBalancingLoop = ({
   changeAddress,
 }: BalancingLoopParams): { tx: Cardano.Tx; selection: Cardano.Utxo[] } => {
   let isBalanced = false;
+  const batchOutputs = subTransactionOutputs(subTransactions);
 
   const subTransactionsValue = subTransactionsImbalance(
     subTransactions,
@@ -374,12 +376,16 @@ const runBalancingLoop = ({
     assertChangeOutputsMeetMinAda(changeOutputs, protocolParameters);
     body.outputs.push(...changeOutputs);
 
-    const uniqueSigners = getUniqueSignerKeyHashes(balancedTx, [
-      ...selection,
-      ...(collateralUtxos ?? []),
-      ...(referenceUtxos ?? []),
-      ...subTransactionUtxos,
-    ]);
+    const uniqueSigners = getUniqueSignerKeyHashes(
+      balancedTx,
+      [
+        ...selection,
+        ...(collateralUtxos ?? []),
+        ...(referenceUtxos ?? []),
+        ...subTransactionUtxos,
+      ],
+      batchOutputs,
+    );
     const vkWitnessesCost = computeVkWitnessesCost(
       uniqueSigners.size,
       BigInt(protocolParameters.minFeeCoefficient),
@@ -572,6 +578,7 @@ export const correctFeeAfterEvaluation = ({
 } => {
   const seedFee = balancedTx.body.fee;
   const witness = { ...balancedTx.witness, redeemers: evaluatedRedeemers };
+  const batchOutputs = subTransactionOutputs(subTransactions ?? []);
 
   const baseOutputs = balancedTx.body.outputs;
   const largestAtChangeAddress = (from: number): number => {
@@ -629,7 +636,7 @@ export const correctFeeAfterEvaluation = ({
       witness,
     };
     const vkCost = computeVkWitnessesCost(
-      getUniqueSignerKeyHashes(candidate, resolvedInputs).size,
+      getUniqueSignerKeyHashes(candidate, resolvedInputs, batchOutputs).size,
       BigInt(protocolParameters.minFeeCoefficient),
     );
     const requiredFee =

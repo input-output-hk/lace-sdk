@@ -201,7 +201,7 @@ const perasCore: Cardano.ProtocolParametersUpdate = {
   perasQuorumThresholdSafetyMargin: '0.1',
   perasTargetCommitteeSize: 600,
   refInputsCostPerDatumByte: 44,
-  refInputsCostPerMultiAssetPolicy: 1000,
+  refInputsCostPerMultiAssetByte: 1000,
 };
 
 describe('ProtocolParamUpdate Leios, Peras and reference input params', () => {
@@ -253,7 +253,7 @@ describe('ProtocolParamUpdate Leios, Peras and reference input params', () => {
     expect(params.perasQuorumThresholdSafetyMargin()?.toCbor()).toEqual(
       'd81e82010a',
     );
-    expect(params.refInputsCostPerMultiAssetPolicy()).toEqual(1000n);
+    expect(params.refInputsCostPerMultiAssetByte()).toEqual(1000n);
     expect(params.refInputsCostPerDatumByte()).toEqual(44n);
     expect(params.toCore()).toEqual(perasCore);
   });
@@ -285,7 +285,7 @@ describe('ProtocolParamUpdate Leios, Peras and reference input params', () => {
     params.setPerasTargetCommitteeSize(600);
     params.setPerasBootstrapRound(7);
     params.setPerasQuorumThresholdSafetyMargin(new UnitInterval(1n, 10n));
-    params.setRefInputsCostPerMultiAssetPolicy(1000n);
+    params.setRefInputsCostPerMultiAssetByte(1000n);
     params.setRefInputsCostPerDatumByte(44n);
 
     const decoded = ProtocolParamUpdate.fromCbor(params.toCbor());

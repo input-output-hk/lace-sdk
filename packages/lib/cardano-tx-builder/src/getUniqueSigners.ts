@@ -5,6 +5,8 @@ import {
   spentScriptHash,
 } from '@lace-lib/cardano-core';
 
+import { createdOutputs, outputScripts } from './created-output-scripts';
+
 import type * as Crypto from '@lace-lib/cardano-crypto';
 
 /**
@@ -293,22 +295,27 @@ const spentScriptHashResolver =
 
 /**
  * The scripts a level can be witnessed with besides those of a witness set:
- * the ones the resolved outputs carry. The ledger reads a script from an
- * output the batch spends or references, so a native script supplied that
- * way asks for the same signatures as one in a witness set.
+ * the ones the resolved outputs carry and the ones `created` carry. The
+ * ledger reads a script from an output the batch spends or references and,
+ * from Dijkstra, from one it creates, so a native script supplied either way
+ * asks for the same signatures as one in a witness set. Before Dijkstra a
+ * script only a created output carries is missing and the ledger rejects the
+ * transaction, so counting it changes no valid one.
  *
  * @param witnessScripts - The scripts of the witness set.
  * @param resolvedInputs - The resolved UTxOs the batch spends or references.
+ * @param created - Outputs the batch creates, besides the ones
+ *   `batchWitnessScripts` reads from a top level body.
  * @returns The witness set scripts followed by the carried ones.
  */
 const withCarriedScripts = (
   witnessScripts: Cardano.Script[] | undefined,
   resolvedInputs: Cardano.Utxo[],
+  created: readonly Cardano.TxOut[],
 ): Cardano.Script[] => [
   ...(witnessScripts ?? []),
-  ...resolvedInputs.flatMap(([, { scriptReference }]) =>
-    scriptReference ? [scriptReference] : [],
-  ),
+  ...outputScripts(resolvedInputs.map(([, output]) => output)),
+  ...outputScripts(created),
 ];
 
 /**
@@ -322,7 +329,8 @@ const withCarriedScripts = (
  * - Certificates (stake, DRep, committee or pool-related)
  * - Voting procedures
  * - Native scripts the body needs, from its witness set, those of its
- *   sub transactions or an output among `resolvedInputs` that carries one:
+ *   sub transactions, an output among `resolvedInputs` that carries one or
+ *   an output the batch creates that carries one:
  *   one locking an input it spends, or one its withdrawals, certificates,
  *   voters, guards, minting policies or the guards its sub transactions
  *   require of it name. While an input is not resolved any script may lock
@@ -332,11 +340,14 @@ const withCarriedScripts = (
  * @param resolvedInputs - The resolved UTxOs the transaction spends, posts
  *   as collateral or references. A native script read from a reference input
  *   is seen only when that input is among them.
+ * @param batchOutputs - The outputs the sub transactions of the batch
+ *   create, when `tx` does not carry its sub transactions in its body.
  * @returns A set of unique key hash strings representing all required signers.
  */
 export const getUniqueSignerKeyHashes = (
   tx: Cardano.Tx,
   resolvedInputs: Cardano.Utxo[],
+  batchOutputs: readonly Cardano.TxOut[] = [],
 ): Set<string> => {
   const out = new Set<string>();
   addBodySigners(out, tx.body);
@@ -352,7 +363,7 @@ export const getUniqueSignerKeyHashes = (
       resolveSpentScriptHash: spentScriptHashResolver(resolvedInputs),
       scripts: batchWitnessScripts(
         tx.body,
-        withCarriedScripts(tx.witness.scripts, resolvedInputs),
+        withCarriedScripts(tx.witness.scripts, resolvedInputs, batchOutputs),
       ),
     }),
   );
@@ -371,8 +382,8 @@ export const getUniqueSignerKeyHashes = (
  * - Certificates (stake, DRep, committee or pool-related)
  * - Voting procedures
  * - Native scripts its body needs, by the same rule as a top level body,
- *   from its own witness set or an output among `resolvedInputs` that
- *   carries one
+ *   from its own witness set, an output among `resolvedInputs` that
+ *   carries one or an output the batch creates that carries one
  *
  * Its direct deposits and account balance intervals need no signature, and
  * the guards it requires of the enclosing transaction are signed there. The
@@ -384,11 +395,13 @@ export const getUniqueSignerKeyHashes = (
  *   outputs of sub transactions batched before it, and the ones the batch
  *   references. A native script read from a reference input is seen only
  *   when that input is among them.
+ * @param batchOutputs - The outputs the other levels of the batch create.
  * @returns A set of unique key hash strings representing all required signers.
  */
 export const getUniqueSubTransactionSignerKeyHashes = (
   subTransaction: Cardano.SubTransaction,
   resolvedInputs: Cardano.Utxo[],
+  batchOutputs: readonly Cardano.TxOut[] = [],
 ): Set<string> => {
   const out = new Set<string>();
   addBodySigners(out, subTransaction.body);
@@ -401,6 +414,7 @@ export const getUniqueSubTransactionSignerKeyHashes = (
       scripts: withCarriedScripts(
         subTransaction.witness.scripts,
         resolvedInputs,
+        [...createdOutputs(subTransaction.body), ...batchOutputs],
       ),
     }),
   );

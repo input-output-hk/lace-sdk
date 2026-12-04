@@ -25,6 +25,12 @@ import {
   SUPPLIED_COLLATERAL_EXPOSURE_FLOOR,
 } from './collateral';
 import {
+  createdOutputs,
+  outputScripts,
+  readsCreatedOutputScripts,
+  subTransactionOutputs,
+} from './created-output-scripts';
+import {
   addedVkeyWitnessesSize,
   estimateSignedTxSize,
 } from './estimate-signed-tx-size';
@@ -314,6 +320,11 @@ interface SuppliedBatch {
   collateralUtxos: Cardano.Utxo[];
   /** The UTxOs the sub transactions spend and then the ones they reference. */
   batchUtxos: Cardano.Utxo[];
+  /**
+   * The reference scripts of the outputs the supplied batch creates, which
+   * from Dijkstra every level of it can use. Empty before Dijkstra.
+   */
+  createdScripts: Cardano.Script[];
 }
 
 /** The reference of a UTxO, as an input lists it. */
@@ -451,6 +462,8 @@ const templateOf = (
  * @param batch - The template and the sub transactions.
  * @param knownUtxos - The wallet's UTxOs, its collateral UTxOs and the
  *   resolved UTxOs given with the supplied transaction.
+ * @param protocolParameters - The protocol parameters, whose version tells
+ *   whether the outputs the batch creates provide their scripts.
  * @returns The batch with its UTxOs.
  * @throws `InvalidSuppliedTransactionError` When two levels spend the same
  *   input, or a sub transaction is listed twice.
@@ -463,6 +476,10 @@ const resolveBatch = (
     subTransactions,
   }: Pick<SuppliedBatch, 'subTransactions' | 'template'>,
   knownUtxos: readonly Cardano.Utxo[],
+  protocolParameters: Pick<
+    BalanceSuppliedTransactionParams['protocolParameters'],
+    'protocolVersion'
+  >,
 ): SuppliedBatch => {
   const resolve = (input: Cardano.TxIn): Cardano.Utxo => {
     const utxo = findUtxo(knownUtxos, input);
@@ -507,6 +524,12 @@ const resolveBatch = (
     referenceUtxos: (template.body.referenceInputs ?? []).map(resolve),
     collateralUtxos: (template.body.collaterals ?? []).map(resolve),
     batchUtxos: [...subTransactionUtxos, ...subTransactionReferenceUtxos],
+    createdScripts: readsCreatedOutputScripts(protocolParameters)
+      ? outputScripts([
+          ...createdOutputs(template.body),
+          ...subTransactionOutputs(subTransactions),
+        ])
+      : [],
   };
 };
 
@@ -574,6 +597,7 @@ const assertPlutusGuardsSatisfied = (
     spentUtxos,
     referenceUtxos,
     batchUtxos,
+    createdScripts,
   }: SuppliedBatch,
   guards: ReadonlyMap<string, Cardano.Credential>,
   required: readonly Cardano.RequiredTopLevelGuardEntry[],
@@ -585,6 +609,7 @@ const assertPlutusGuardsSatisfied = (
       ...subTransactions.flatMap(
         subTransaction => subTransaction.witnessSet().toCore().scripts ?? [],
       ),
+      ...createdScripts,
     ].map(script => [Serialization.Script.fromCore(script).hash(), script]),
   );
   const guardKeys = [...guards.keys()];
@@ -671,6 +696,37 @@ const postsOwnCollateral = (
   { collateralUtxos: posted }: Pick<SuppliedBatch, 'collateralUtxos'>,
   params: OwnershipParams,
 ): boolean => posted.some(utxo => isOwnUtxo(utxo, params));
+
+/**
+ * Balancing rebuilds the collateral return of collateral the wallet funds
+ * or reserves from its address and value alone. From Dijkstra the batch can
+ * use a reference script the supplied return carries, which the rebuilt
+ * return would no longer provide, so such a transaction is refused, never
+ * rebuilt without the script.
+ *
+ * @param batch - The supplied batch.
+ * @param protocolParameters - The protocol parameters, whose version tells
+ *   whether the collateral return provides its script.
+ * @throws `CannotBalanceError` When the supplied collateral return carries
+ *   a reference script the batch can use.
+ */
+const assertCollateralReturnCarriesNoScript = (
+  { template }: Pick<SuppliedBatch, 'template'>,
+  protocolParameters: Pick<
+    BalanceSuppliedTransactionParams['protocolParameters'],
+    'protocolVersion'
+  >,
+): void => {
+  if (
+    template.body.collateralReturn?.scriptReference &&
+    readsCreatedOutputScripts(protocolParameters)
+  ) {
+    throw new CannotBalanceError(
+      'collateral',
+      'The supplied transaction carries a reference script on its collateral return, which balancing would rebuild without it',
+    );
+  }
+};
 
 /**
  * Collateral the wallet funds must return to the wallet and be within the
@@ -775,6 +831,10 @@ const subTransactionOwnWitnessBytes = (
   isOwnKeyHash: BalanceSuppliedTransactionParams['isOwnKeyHash'],
 ): number => {
   const resolved = batchResolvedUtxos(batch);
+  const created = [
+    ...createdOutputs(batch.template.body),
+    ...subTransactionOutputs(batch.subTransactions),
+  ];
   return batch.subTransactions.reduce((total, subTransaction) => {
     const core = subTransaction.toCore();
     return (
@@ -782,7 +842,7 @@ const subTransactionOwnWitnessBytes = (
       addedVkeyWitnessesSize(
         core.witness,
         missingOwnWitnessCount(
-          getUniqueSubTransactionSignerKeyHashes(core, resolved),
+          getUniqueSubTransactionSignerKeyHashes(core, resolved, created),
           core.witness,
           isOwnKeyHash,
         ),
@@ -815,7 +875,11 @@ const suppliedSizeOnceSigned = (
     addedVkeyWitnessesSize(
       template.witness,
       missingOwnWitnessCount(
-        getUniqueSignerKeyHashes(template, batchResolvedUtxos(batch)),
+        getUniqueSignerKeyHashes(
+          template,
+          batchResolvedUtxos(batch),
+          subTransactionOutputs(batch.subTransactions),
+        ),
         template.witness,
         isOwnKeyHash,
       ),
@@ -1359,9 +1423,10 @@ const usedLanguages = (
     referenceUtxos,
     batchUtxos,
     subTransactions,
+    createdScripts,
   }: Pick<
     SuppliedBatch,
-    'batchUtxos' | 'referenceUtxos' | 'subTransactions'
+    'batchUtxos' | 'createdScripts' | 'referenceUtxos' | 'subTransactions'
   > & { spent: Cardano.Utxo[] },
 ): Cardano.PlutusLanguageVersion[] => {
   const redeemers = tx.witness.redeemers ?? [];
@@ -1396,6 +1461,7 @@ const usedLanguages = (
           Cardano.isPlutusScript,
         ),
       ),
+      ...createdScripts.filter(Cardano.isPlutusScript),
     ],
     redeemed,
   );
@@ -1516,6 +1582,7 @@ const balanceBatch = async (
       );
       body.collaterals = reservedCollateral.map(toTxIn);
     }
+    assertCollateralReturnCarriesNoScript(batch, protocolParameters);
     Object.assign(body, {
       collateralReturn: undefined,
       ...buildCollateralFields(
@@ -1769,11 +1836,11 @@ export const balanceSuppliedTransaction = async (
   setInConwayEra(true);
   const supplied = decodeSuppliedTransaction(cbor as HexCbor);
   const { form } = supplied;
-  const batch = resolveBatch(templateOf(supplied), [
-    ...availableUtxos,
-    ...collateralUtxos,
-    ...resolvedUtxos,
-  ]);
+  const batch = resolveBatch(
+    templateOf(supplied),
+    [...availableUtxos, ...collateralUtxos, ...resolvedUtxos],
+    protocolParameters,
+  );
   const { template, subTransactions } = batch;
   const { guards, required, isExtended } = topLevelGuards(batch);
   assertPlutusGuardsSatisfied(batch, guards, required);

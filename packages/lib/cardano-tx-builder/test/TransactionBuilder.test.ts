@@ -3373,6 +3373,64 @@ describe('TransactionBuilder scripts read from spent and reference inputs', () =
     expect(tx.toCore().body.scriptIntegrityHash).toBeUndefined();
     expect(tx.toCore().witness.redeemers).toBeUndefined();
   });
+
+  describe('scripts read from the outputs the batch creates', () => {
+    const dijkstra = { major: 12, minor: 0 };
+    const deployed: Cardano.TxOut = {
+      address: otherKeyAddr,
+      value: { coins: 5_000_000n },
+      scriptReference: runScript,
+    };
+
+    it('runs a withdrawal on a script an output carries from Dijkstra, attaching none, and hashes its language', async () => {
+      const tx = await builder(evaluator, dijkstra)
+        .addOutput(deployed)
+        .addScriptWithdrawal(rewardAccount, 0n, unitRedeemer)
+        .build();
+
+      const core = tx.toCore();
+      expect(core.witness.scripts).toBeUndefined();
+      expect(core.witness.redeemers?.map(({ purpose }) => purpose)).toEqual([
+        Cardano.RedeemerPurpose.withdrawal,
+      ]);
+      expect(core.body.scriptIntegrityHash).toBe(
+        hashOver(tx, [Cardano.PlutusLanguageVersion.V3]),
+      );
+    });
+
+    it.each([undefined, { major: 11, minor: 0 }])(
+      'refuses the redeemer of a script only an output carries before Dijkstra, at protocol version %o',
+      async protocolVersion => {
+        await expect(
+          builder(evaluator, protocolVersion)
+            .addOutput(deployed)
+            .addScriptWithdrawal(rewardAccount, 0n, unitRedeemer)
+            .build(),
+        ).rejects.toThrow(
+          new ExtraneousRedeemerError(
+            Cardano.RedeemerPurpose.withdrawal,
+            0,
+            runScriptHash,
+          ),
+        );
+      },
+    );
+
+    it('refuses to attach a script an output carries from Dijkstra, and attaches it before', async () => {
+      const deploying = async (protocolVersion?: Cardano.ProtocolVersion) =>
+        builder(evaluator, protocolVersion)
+          .addOutput(deployed)
+          .attachScript(runScript)
+          .addScriptWithdrawal(rewardAccount, 0n, unitRedeemer)
+          .build();
+
+      await expect(deploying(dijkstra)).rejects.toThrow(
+        `An output the batch creates carries attached script ${runScriptHash}`,
+      );
+      const tx = await deploying({ major: 11, minor: 0 });
+      expect(tx.toCore().witness.scripts).toEqual([runScript]);
+    });
+  });
 });
 
 describe('TransactionBuilder guards', () => {

@@ -79,12 +79,21 @@ account behind a reward account, which balancing funds like an output, and `addA
 `addStartingAccountBalanceInterval` bound the balance that account must hold when the transaction is applied, or before
 the transaction and its sub transactions are. None of them needs a witness from the account.
 
+## Scripts on created outputs
+
+From protocol version 12 the ledger also reads a script from an output the batch creates: an output of the transaction
+or of a sub transaction, or the collateral return. With protocol parameters of that version the builder counts such a
+script like one a reference input carries, for the redeemers that run it, the script data hash and the signatures a
+native script requires. The ledger rejects a script that is both attached and carried by a created output as an
+extraneous witness, so `build` refuses it: leave out `attachScript` for a script an output of the batch carries. Before
+version 12, and without a `protocolVersion`, a script is read only from the witness set or a spent or reference input.
+
 ## Sub transactions
 
 `SubTransactionBuilder` builds an unsigned CIP-118 sub transaction, as a party to a batch does: it never balances and
 pays no fee, and it indexes its own redeemers and computes its own script data hash. A sub transaction runs no
 PlutusV1, PlutusV2 or PlutusV3 script; native and PlutusV4 scripts are fine. Every script a sub transaction's redeemers
-run must be attached to it or carried by its own inputs or reference inputs: `build` throws `ExtraneousRedeemerError`
+run must be attached to it or carried by its own inputs, reference inputs or outputs: `build` throws `ExtraneousRedeemerError`
 for a redeemer whose script only another level of the batch provides, as the cardano-c sub transaction builder does.
 
 ```typescript
