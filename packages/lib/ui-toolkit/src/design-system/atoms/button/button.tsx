@@ -19,6 +19,8 @@ import type { IconName } from '../icons/Icon';
 
 const ButtonRoot = ({
   onPress,
+  accessibilityLabel,
+  accessibilityRole,
   label,
   preIconName,
   postIconName,
@@ -126,6 +128,8 @@ const ButtonRoot = ({
 
   return (
     <Pressable
+      accessibilityLabel={accessibilityLabel}
+      accessibilityRole={accessibilityRole}
       disabled={disabled || loading}
       style={pressableContainerStyle}
       onPress={onPress}

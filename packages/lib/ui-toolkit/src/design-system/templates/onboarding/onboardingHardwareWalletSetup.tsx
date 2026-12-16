@@ -13,9 +13,13 @@ import { NavigationHeader } from '../../molecules';
 import { DropdownMenu } from '../../molecules/dropdownMenu/dropdownMenu';
 import { footerHeight, Sheet } from '../../organisms';
 
+import { HardwareDerivationField } from './hardwareDerivationField';
 import { OnboardingLayout } from './OnboardingLayout';
 
+import type { DerivationTypeOption } from './hardwareDerivationField';
 import type { DropdownMenuItem } from '../../molecules/dropdownMenu/dropdownMenu';
+
+export type { DerivationTypeOption } from './hardwareDerivationField';
 
 /**
  * App-wide ceiling for uncapped devices. Mirrors MAX_ACCOUNT_INDEX in
@@ -32,12 +36,6 @@ const buildAccountIndexOptions = (
     id: String(index),
     text: `Account #${index}`,
   }));
-
-export interface DerivationTypeOption {
-  value: string;
-  label: string;
-  description: string;
-}
 
 export interface OnboardingHardwareWalletSetupProps {
   title: string;
@@ -130,10 +128,6 @@ const FullScreenHardwareWalletSetup = ({
   noticeLinkLabel,
   noticeLinkUrl,
 }: OnboardingHardwareWalletSetupProps) => {
-  const selectedDerivationOption = derivationTypeOptions?.find(
-    o => o.value === derivationType,
-  );
-
   return (
     <OnboardingLayout>
       <View style={fullScreenStyles.container}>
@@ -155,7 +149,6 @@ const FullScreenHardwareWalletSetup = ({
             derivationType={derivationType}
             onDerivationTypeChange={onDerivationTypeChange}
             derivationTypeLabel={derivationTypeLabel}
-            selectedDerivationOption={selectedDerivationOption}
             error={error}
             loadingHint={loadingHint}
             showAccountSetup={showAccountSetup}
@@ -208,9 +201,6 @@ const EmbeddedHardwareWalletSetup = ({
     ],
     [footerHeight],
   );
-  const selectedDerivationOption = derivationTypeOptions?.find(
-    o => o.value === derivationType,
-  );
 
   return (
     <Sheet.Scroll
@@ -229,7 +219,6 @@ const EmbeddedHardwareWalletSetup = ({
         derivationType={derivationType}
         onDerivationTypeChange={onDerivationTypeChange}
         derivationTypeLabel={derivationTypeLabel}
-        selectedDerivationOption={selectedDerivationOption}
         error={error}
         loadingHint={loadingHint}
         showAccountSetup={showAccountSetup}
@@ -255,7 +244,6 @@ interface FieldGroupsProps {
   derivationType?: string;
   onDerivationTypeChange?: (type: string) => void;
   derivationTypeLabel?: string;
-  selectedDerivationOption?: DerivationTypeOption;
   error?: string | null;
   loadingHint?: string;
   showAccountSetup?: boolean;
@@ -278,7 +266,6 @@ const FieldGroups = ({
   derivationType,
   onDerivationTypeChange,
   derivationTypeLabel,
-  selectedDerivationOption,
   error,
   loadingHint,
   showAccountSetup = true,
@@ -364,41 +351,16 @@ const FieldGroups = ({
         </View>
       )}
 
-      {showAccountSetup &&
-        derivationTypeOptions &&
-        derivationType &&
-        onDerivationTypeChange &&
-        derivationTypeLabel && (
-          <View style={fieldStyles.fieldGroup}>
-            <Text.S variant="primary" style={fieldStyles.label}>
-              {derivationTypeLabel}
-            </Text.S>
-            <DropdownMenu
-              items={derivationTypeOptions.map(o => ({
-                id: o.value,
-                text: o.label,
-              }))}
-              title={selectedDerivationOption?.label ?? derivationType}
-              selectedItemId={derivationType}
-              onSelectItem={index => {
-                const selected = derivationTypeOptions[index];
-                if (selected) onDerivationTypeChange(selected.value);
-              }}
-              maxVisibleItems={4}
-              testID="hardware-setup-derivation-type"
-            />
-            <View style={fieldStyles.tooltipContainer}>
-              {derivationTypeOptions.map(o => (
-                <Text.XS
-                  key={o.value}
-                  variant="secondary"
-                  style={fieldStyles.tooltipLine}>
-                  {o.label}: {o.description}
-                </Text.XS>
-              ))}
-            </View>
-          </View>
-        )}
+      {showAccountSetup && derivationTypeOptions && (
+        <View style={fieldStyles.fieldGroup}>
+          <HardwareDerivationField
+            derivationType={derivationType}
+            derivationTypeLabel={derivationTypeLabel}
+            derivationTypeOptions={derivationTypeOptions}
+            onDerivationTypeChange={onDerivationTypeChange}
+          />
+        </View>
+      )}
 
       {loadingHint && (
         <View
@@ -448,13 +410,6 @@ const fieldStyles = StyleSheet.create({
   },
   label: {
     marginBottom: spacing.S,
-  },
-  tooltipContainer: {
-    marginTop: spacing.S,
-    gap: spacing.XS,
-  },
-  tooltipLine: {
-    lineHeight: 18,
   },
   errorContainer: {
     marginBottom: spacing.M,

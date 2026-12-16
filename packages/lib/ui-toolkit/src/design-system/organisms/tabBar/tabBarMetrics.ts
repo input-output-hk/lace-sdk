@@ -18,3 +18,12 @@ export const TabBarMetrics = {
     height: 74,
   },
 };
+
+/** Space scroll content reserves for the floating bar, including its raised Lace button. */
+export const bottomTabBarClearance =
+  TabBarMetrics.horizontal.bottom +
+  TabBarMetrics.horizontal.height +
+  Math.max(
+    0,
+    (TabBarMetrics.laceButton.height - TabBarMetrics.horizontal.height) / 2,
+  );

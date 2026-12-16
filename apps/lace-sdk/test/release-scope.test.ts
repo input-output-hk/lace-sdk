@@ -1389,8 +1389,21 @@ describe.skipIf(!fs.existsSync(VERSION_WORKFLOW))(
       .map(line => line.slice(10))
       .join('\n');
 
+    // Only the scratch repository's own config applies: the developer's
+    // global, system and environment config, such as tag signing, stays out.
+    const gitEnvironment = {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
+      ),
+      GIT_CONFIG_GLOBAL: os.devNull,
+      GIT_CONFIG_NOSYSTEM: '1',
+    };
     const git = (cwd: string, ...args: string[]) =>
-      execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+      execFileSync('git', args, {
+        cwd,
+        encoding: 'utf8',
+        env: gitEnvironment,
+      }).trim();
 
     /**
      * A repository whose main has `releases` (by default a stable release and
@@ -1435,8 +1448,6 @@ describe.skipIf(!fs.existsSync(VERSION_WORKFLOW))(
         git(repository, 'init', '-q', '-b', 'main');
         git(repository, 'config', 'user.email', 'test@example.invalid');
         git(repository, 'config', 'user.name', 'test');
-        git(repository, 'config', 'commit.gpgsign', 'false');
-        git(repository, 'config', 'tag.gpgsign', 'false');
         const shas: Record<string, string> = {};
         for (const tag of releases) {
           git(repository, 'add', '-A');

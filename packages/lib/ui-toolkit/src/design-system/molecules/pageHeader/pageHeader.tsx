@@ -60,6 +60,7 @@ export interface PageHeaderProps {
   onSearchChange?: (value: string) => void;
   searchPlaceholder?: string;
   onBackPress?: () => void;
+  backAccessibilityLabel?: string;
   onClosePress?: () => void;
   testID?: string;
   isDark?: boolean;
@@ -93,6 +94,7 @@ export const PageHeader = ({
   onSearchChange,
   searchPlaceholder,
   onBackPress,
+  backAccessibilityLabel,
   onClosePress,
   testID = 'page-header',
   compact = false,
@@ -364,6 +366,8 @@ export const PageHeader = ({
               preIconName="CaretLeft"
               extraContrast={extraContrast}
               size="small"
+              accessibilityRole="button"
+              accessibilityLabel={backAccessibilityLabel}
               onPress={onBackPress}
               testID={`${testID}-back-button`}
             />
@@ -444,6 +448,8 @@ export const PageHeader = ({
               <IconButton.Static
                 icon={<Icon name="CaretLeft" />}
                 extraContrast={extraContrast}
+                accessibilityRole="button"
+                accessibilityLabel={backAccessibilityLabel}
                 onPress={onBackPress}
                 testID={`${testID}-back-button`}
                 containerStyle={styles.iconButton}

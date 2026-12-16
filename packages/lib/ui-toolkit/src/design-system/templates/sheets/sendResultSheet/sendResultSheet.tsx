@@ -1,10 +1,11 @@
-import React, { useCallback, useState, type ComponentType } from 'react';
-import { Pressable, StyleSheet, type TextStyle, View } from 'react-native';
+import React, { type ComponentType } from 'react';
+import { Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 
 import { spacing } from '../../../../design-tokens';
-import { Avatar, Card, Column, Divider, Icon, Row, Text } from '../../../atoms';
+import { Card, Column, Divider, Icon, Row, Text } from '../../../atoms';
 import { Sheet } from '../../../organisms';
-import { getAssetImageUrl, truncateText } from '../../../util';
+import { ExpandableAddress } from '../sendDetails/expandableAddress';
+import { SendAssetRow } from '../sendDetails/sendAssetRow';
 
 import type { IconName } from '../../../atoms';
 
@@ -14,6 +15,8 @@ export type SentToken = {
   token: {
     tokenId: string;
     displayShortName: string;
+    /** The avatar's text when there is no image; `displayShortName` otherwise. */
+    avatarFallback?: string;
     decimals?: number;
     metadata?: { image?: string };
   };
@@ -23,7 +26,8 @@ export type SentToken = {
 export type TransactionDetails = {
   sentTokens: SentToken[];
   recipientAddress: string;
-  fee: string;
+  /** Omit when no fee is known: the card then has no fee row. */
+  fee?: string;
 };
 
 interface SendResultSheetProps {
@@ -61,36 +65,16 @@ const RecipientAddress = ({
 }: {
   address: string;
   labels: { recipientLabel: string };
-}) => {
-  const [isExpanded, setIsExpanded] = useState(false);
-  const truncatedAddress = truncateText(address, 20);
-  const displayAddress = isExpanded ? address : truncatedAddress;
-  // wordBreak is web-only; RN types don't include it but RN Web supports it
-  const recipientValueStyle = {
-    wordBreak: 'break-all' as const,
-  } as TextStyle;
-  const toggleAddress = useCallback(() => {
-    setIsExpanded(previous => !previous);
-  }, []);
-
-  return (
-    <Row justifyContent="space-between" alignItems="flex-start" gap={spacing.S}>
-      <Text.M variant="secondary" testID="send-result-recipient-label">
-        {labels.recipientLabel}
-      </Text.M>
-      <Pressable onPress={toggleAddress} style={styles.recipientPressable}>
-        <Text.M
-          style={recipientValueStyle}
-          numberOfLines={isExpanded ? undefined : 1}
-          ellipsizeMode="middle"
-          testID="send-result-recipient-value"
-          accessibilityLabel={address}>
-          {displayAddress}
-        </Text.M>
-      </Pressable>
-    </Row>
-  );
-};
+}) => (
+  <Row justifyContent="space-between" alignItems="flex-start" gap={spacing.S}>
+    <Text.M variant="secondary" testID="send-result-recipient-label">
+      {labels.recipientLabel}
+    </Text.M>
+    <View style={styles.recipientValue}>
+      <ExpandableAddress value={address} testID="send-result-recipient-value" />
+    </View>
+  </Row>
+);
 
 const TransactionDetailsCard = ({
   transactionDetails,
@@ -112,30 +96,25 @@ const TransactionDetailsCard = ({
         <Text.M variant="secondary" testID="send-result-sent-label">
           {labels.sentLabel}
         </Text.M>
-        <Column alignItems="flex-end" gap={spacing.S}>
+        <Column
+          alignItems="flex-end"
+          gap={spacing.S}
+          style={styles.recipientValue}>
           {transactionDetails.sentTokens.map((item, index) => (
-            <Row
+            <SendAssetRow
               key={item.token.tokenId}
-              alignItems="center"
-              gap={spacing.S}
-              testID={`send-result-sent-token-${index}`}>
-              <Avatar
-                content={{
-                  ...(item.token.metadata?.image && {
-                    img: {
-                      uri: getAssetImageUrl(item.token.metadata.image),
-                    },
-                  }),
-                  fallback: item.token.displayShortName,
-                }}
-                size={25}
-                shape="squared"
-                testID={`send-result-sent-avatar-${index}`}
-              />
-              <Text.M testID={`send-result-sent-value-${index}`}>
-                {`${item.amount} ${item.token.displayShortName}`}
-              </Text.M>
-            </Row>
+              amount={item.amount}
+              name={item.token.displayShortName}
+              image={item.token.metadata?.image}
+              avatarFallback={item.token.avatarFallback}
+              testID={`send-result-sent-token-${index}`}
+              testIDs={{
+                avatar: `send-result-sent-avatar-${index}`,
+                amount: `send-result-sent-value-${index}`,
+                name: `send-result-sent-short-name-${index}`,
+                fullName: `send-result-sent-full-name-${index}`,
+              }}
+            />
           ))}
         </Column>
       </Row>
@@ -144,13 +123,19 @@ const TransactionDetailsCard = ({
         address={transactionDetails.recipientAddress}
         labels={labels}
       />
-      <Divider />
-      <View style={styles.detailRow}>
-        <Text.M variant="secondary" testID="send-result-fee-label">
-          {labels.feeLabel}
-        </Text.M>
-        <Text.M testID="send-result-fee-value">{transactionDetails.fee}</Text.M>
-      </View>
+      {transactionDetails.fee !== undefined && (
+        <>
+          <Divider />
+          <View style={styles.detailRow}>
+            <Text.M variant="secondary" testID="send-result-fee-label">
+              {labels.feeLabel}
+            </Text.M>
+            <Text.M testID="send-result-fee-value">
+              {transactionDetails.fee}
+            </Text.M>
+          </View>
+        </>
+      )}
     </Column>
   </Card>
 );
@@ -168,7 +153,7 @@ export const SendResultTemplate = ({
   const isSuccess = transactionState.status === 'success';
 
   return (
-    <Sheet.Scroll keyboardAware testID={testID}>
+    <Sheet.Scroll keyboardAware testID={testID} style={styles.scroll}>
       <Column>
         <Column
           gap={spacing.M}
@@ -227,6 +212,10 @@ export const SendResultTemplate = ({
 };
 
 const styles = StyleSheet.create({
+  // Expansion must not shift amounts when a web scrollbar becomes necessary.
+  scroll: {
+    ...Platform.select({ web: { scrollbarGutter: 'stable' } as ViewStyle }),
+  },
   content: {
     paddingVertical: spacing.XXXXL,
   },
@@ -241,8 +230,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.S,
   },
-  recipientPressable: {
+  recipientValue: {
     flex: 1,
+    minWidth: 0,
     alignItems: 'flex-end',
   },
   errorDetails: {

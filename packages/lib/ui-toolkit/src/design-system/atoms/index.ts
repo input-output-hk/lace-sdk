@@ -13,7 +13,7 @@ export * from './input/numeric-input';
 export * from './icons/customIcons';
 export * from './icons/Icon';
 export * from './icons/IconMap';
-export * as IconURLs from './icons/urls';
+export * as IconURLs from './icons/iconUrls';
 export * from './menu/menu-item';
 export * from './row/row';
 export * from './column/column';

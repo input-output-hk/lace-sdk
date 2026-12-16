@@ -14,6 +14,9 @@ import {
   isExtensionSidePanel,
 } from '../../util';
 
+// The scroll owner decides whether content overflows. iOS otherwise bounces even a one-row page.
+export const pageScrollViewProps = { alwaysBounceVertical: false } as const;
+
 export type PageContainerTemplateProps = {
   children: React.ReactNode;
   style?: StyleProp<ViewStyle>;

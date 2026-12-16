@@ -58,3 +58,7 @@ export {
   UnshieldedWallet,
 } from '@midnightntwrk/wallet-sdk/unshielded';
 export { TransactionLifecycleServiceImpl } from '@midnightntwrk/wallet-sdk/capabilities/transactionLifecycle';
+export {
+  classifySubmissionFailure,
+  SubmissionFailure,
+} from '@midnightntwrk/wallet-sdk/capabilities/submission';

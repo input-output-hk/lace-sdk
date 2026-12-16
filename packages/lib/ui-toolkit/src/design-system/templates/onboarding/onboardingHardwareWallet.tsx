@@ -261,6 +261,8 @@ const DeviceList = ({
       if (onSelectDevice) {
         return (
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={device.name}
             style={[
               deviceStyles.deviceOption,
               // Nothing is dimmed until a choice exists, so a single-vendor list

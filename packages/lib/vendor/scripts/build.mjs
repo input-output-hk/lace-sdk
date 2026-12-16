@@ -55,6 +55,7 @@ import esbuild from 'esbuild';
 import { rollup } from 'rollup';
 import { dts } from 'rollup-plugin-dts';
 
+import { midnightIndexerTransportPlugin } from './midnight-indexer-transport-plugin.mjs';
 import { wasmBindgenPlugin } from './wasm-plugin.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -370,6 +371,7 @@ const result = await esbuild.build({
     libsodiumSkipDataUriFetch,
     ledgerNodeTransportFailLoud,
     trezorConnectWebAlias,
+    midnightIndexerTransportPlugin(),
     wasmBindgenPlugin(),
   ],
 });

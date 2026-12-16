@@ -9,7 +9,10 @@ import { Column, Icon, SettingsCard } from '../atoms';
 import { PageHeaderSection, usePageHeaderScrollLayout } from '../molecules';
 import { GenericFlashList } from '../organisms';
 
-import { PageContainerTemplate } from './pageContainerTemplate/pageContainerTemplate';
+import {
+  PageContainerTemplate,
+  pageScrollViewProps,
+} from './pageContainerTemplate/pageContainerTemplate';
 
 import type { IconName } from '../atoms';
 
@@ -134,6 +137,7 @@ export const OptionList = ({
         {isTitleCollapseEnabled ? (
           <View testID="option-list-scroll-clip" style={scrollClipStyle}>
             <Animated.ScrollView
+              {...pageScrollViewProps}
               testID="option-list-scroll-view"
               style={[scrollFrameStyle, scrollViewportStyle]}
               contentContainerStyle={styles.listContent}
@@ -154,6 +158,7 @@ export const OptionList = ({
           </View>
         ) : (
           <GenericFlashList
+            {...pageScrollViewProps}
             style={styles.fillSpace}
             data={options}
             renderItem={renderItem}

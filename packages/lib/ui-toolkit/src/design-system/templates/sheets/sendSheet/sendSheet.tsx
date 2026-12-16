@@ -56,6 +56,8 @@ interface SheetUtilsProps {
   recipientErrorMessage?: string;
   txBuildError?: string;
   isReviewTransactionEnabled: boolean;
+  /** Omitted preserves the Add asset button for existing callers. */
+  canAddAssets?: boolean;
   isAddAssetButtonEnabled: boolean;
   noteSectionLength: number;
   shouldShowNoteSection?: boolean;
@@ -65,6 +67,8 @@ interface SheetUtilsProps {
   /** When false for an index, the remove (trash) control is hidden for that amount row (e.g. primary asset). */
   shouldShowRemoveAsset?: (index: number) => boolean;
   shouldShowFiatConversion?: boolean;
+  /** When false, the summary has no estimated fee row. Defaults to true. */
+  shouldShowEstimatedFee?: boolean;
   NoticeComponent?: React.ComponentType;
   theme: Theme;
   /** Optional fee section component (e.g. from Bitcoin send-flow customization). Self-contained, no props. */

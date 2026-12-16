@@ -62,7 +62,7 @@ type SheetScrollProps = Omit<ScrollViewProps, 'ref'> & {
   children: ReactNode | ReactNode[];
   /** Pads scroll content by keyboard height to keep inputs visible. Enable only when TrueSheet can't auto-manage the scroll (nested deep under a navigator). Default `false`. */
   keyboardAware?: boolean;
-  /** Measured floating footer space for native content padding; web reserves it through `Sheet.Footer`. The sheet must use `insetAdjustment: 'never'`. */
+  /** Additional native scroll padding from `useSheetFooter`, configured with the sheet's inset adjustment. Web reserves footer space through `Sheet.Footer`. */
   footerInset?: number;
 };
 

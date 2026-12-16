@@ -24,7 +24,7 @@ import { isAndroid, isWeb } from '../../util';
 
 import { AccountRow, type AccountRowProps } from './accountRow';
 import { LaceButton, type LaceButtonBadgeProps } from './laceButton';
-import { TabBarMetrics } from './tabBarMetrics';
+import { TabBarMetrics, bottomTabBarClearance } from './tabBarMetrics';
 import { TabButton, type TabButtonProps } from './tabButton';
 
 import type { Theme } from '../../../design-tokens';
@@ -45,10 +45,7 @@ interface TabBarProps {
 
 export const ExpandableSectionMetrics = {
   headerHeight: 72,
-  bottom:
-    TabBarMetrics.horizontal.height +
-    TabBarMetrics.horizontal.bottom +
-    (TabBarMetrics.laceButton.height - TabBarMetrics.horizontal.height) / 2,
+  bottom: bottomTabBarClearance,
   largeItemSize: 100,
   accountRowHeight: 80,
 };
@@ -95,6 +92,8 @@ export const TabBar: React.FC<TabBarProps> = React.memo(
     const accountsStatus = useMemo(() => {
       if (accountData.some(account => account.status === 'error'))
         return 'error';
+      if (accountData.some(account => account.status === 'locked'))
+        return 'locked';
       if (accountData.some(account => account.status === 'syncing'))
         return 'syncing';
       return 'synced';
@@ -214,7 +213,7 @@ export const TabBar: React.FC<TabBarProps> = React.memo(
 
     const renderMainItem = useCallback(
       (route: TabButtonProps | null, index: number) => {
-        const laceButton = index === middleIndex && (
+        const laceButton = isSideMenu && index === middleIndex && (
           <LaceButton
             isMenuOpen={isMenuOpen}
             onPress={onLacePress}
@@ -262,6 +261,7 @@ export const TabBar: React.FC<TabBarProps> = React.memo(
         layoutSize,
         isMenuOpen,
         laceButtonBadge,
+        isSideMenu,
         middleIndex,
         styles,
       ],
@@ -432,7 +432,21 @@ export const TabBar: React.FC<TabBarProps> = React.memo(
               <BlurView style={styles.blur} />
             </View>
           )}
-          {paddedMainRoutes.length === 0 ? (
+          {!isSideMenu ? (
+            <>
+              <View style={smallStyles.tabButtonGroup}>
+                {mainRoutes.slice(0, middleIndex).map(renderMainItem)}
+              </View>
+              <LaceButton
+                isMenuOpen={isMenuOpen}
+                onPress={onLacePress}
+                {...laceButtonBadge}
+              />
+              <View style={smallStyles.tabButtonGroup}>
+                {mainRoutes.slice(middleIndex).map(renderMainItem)}
+              </View>
+            </>
+          ) : paddedMainRoutes.length === 0 ? (
             <LaceButton
               isMenuOpen={isMenuOpen}
               onPress={onLacePress}
@@ -578,6 +592,10 @@ const sharedStyles = ({
   });
 
 const smallStyles = StyleSheet.create({
+  tabButtonGroup: {
+    flex: 1,
+    flexDirection: 'row',
+  },
   blurWrapper: {
     ...StyleSheet.absoluteFill,
     borderRadius: 20,

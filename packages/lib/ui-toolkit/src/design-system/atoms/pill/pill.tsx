@@ -10,7 +10,8 @@ import { Text } from '../text/text';
 
 import type { Theme } from '../../../design-tokens';
 
-type SyncStatus = 'error' | 'synced' | 'syncing';
+/** `locked`: the account cannot sync until the user unlocks it. */
+type SyncStatus = 'error' | 'locked' | 'synced' | 'syncing';
 type Network = 'mainnet' | 'testnet';
 
 interface PillProps {
@@ -90,6 +91,7 @@ const SyncStatusVariant: React.FC<SyncStatusProps> = ({
       case 'syncing':
         return theme.brand.yellowSecondary;
       case 'error':
+      case 'locked':
         return theme.background.negative;
     }
   }, [status, theme]);
@@ -142,6 +144,8 @@ const SyncStatusVariant: React.FC<SyncStatusProps> = ({
       }
       case 'error':
         return t('v2.sync-status.error');
+      case 'locked':
+        return t('v2.sync-status.locked');
     }
   }, [status, t, syncingProgress]);
 

@@ -18,6 +18,8 @@ export type TokenUIData = {
   };
   displayLongName: string;
   displayShortName: string;
+  /** The avatar's text when there is no image; `displayLongName` otherwise. */
+  avatarFallback?: string;
   decimals: number;
   availableBalance: string;
   pendingBalanceText?: string;
@@ -125,6 +127,7 @@ export const AddAssetsTemplate = ({
           <TokenItem
             testID={`token-item-${index}`}
             logo={getAssetImageUrl(item.metadata?.image)}
+            avatarFallback={item.avatarFallback}
             name={item.displayLongName}
             balance={item.availableBalance}
             balancePendingText={item.pendingBalanceText}

@@ -3,19 +3,36 @@ import type { LayoutChangeEvent } from 'react-native';
 
 import { useCallback, useMemo, useState } from 'react';
 import { Platform } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { Sheet } from './sheet';
 
+interface SheetFooterOptions {
+  insetAdjustment?: 'automatic' | 'never';
+}
+
 /**
  * Reserves the floating footer's measured space, including its safe area.
- * Apply `sheetOptions` to the sheet so TrueSheet owns keyboard avoidance while
- * the footer remains the only owner of the bottom safe area.
+ * Apply `sheetOptions` to the sheet so TrueSheet owns keyboard avoidance.
+ * For sheets retaining automatic inset adjustment, exclude the iOS safe area
+ * already reserved by TrueSheet from the additional scroll padding.
  */
-export const useSheetFooter = (props: ComponentProps<typeof Sheet.Footer>) => {
-  const [footerInset, setFooterInset] = useState(0);
+export const useSheetFooter = (
+  props: ComponentProps<typeof Sheet.Footer>,
+  { insetAdjustment = 'never' }: SheetFooterOptions = {},
+) => {
+  const insets = useSafeAreaInsets();
+  const [footerHeight, setFooterHeight] = useState(0);
   const onLayout = useCallback((event: LayoutChangeEvent) => {
-    setFooterInset(event.nativeEvent.layout.height);
+    setFooterHeight(event.nativeEvent.layout.height);
   }, []);
+  const footerInset = Math.max(
+    0,
+    footerHeight -
+      (Platform.OS === 'ios' && insetAdjustment === 'automatic'
+        ? insets.bottom
+        : 0),
+  );
 
   const footerProps = useMemo(
     () => ({ ...props, onLayout }),
@@ -23,12 +40,12 @@ export const useSheetFooter = (props: ComponentProps<typeof Sheet.Footer>) => {
   );
   const sheetOptions = useMemo(
     () => ({
-      insetAdjustment: 'never' as const,
+      insetAdjustment,
       // Web's native scrollable wrapper needs a bounded content root.
       style: Platform.OS === 'web' ? { height: '100%' as const } : undefined,
-      scrollableOptions: { keyboardScrollOffset: footerInset },
+      scrollableOptions: { keyboardScrollOffset: footerHeight },
     }),
-    [footerInset],
+    [footerHeight, insetAdjustment],
   );
 
   return { footerProps, footerInset, sheetOptions };

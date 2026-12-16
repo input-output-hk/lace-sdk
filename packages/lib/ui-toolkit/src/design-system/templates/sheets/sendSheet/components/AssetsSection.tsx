@@ -34,6 +34,7 @@ interface AssetsSectionProps {
   >;
   utils: Pick<
     SendSheetProps['utils'],
+    | 'canAddAssets'
     | 'isAddAssetButtonEnabled'
     | 'isMaxLoading'
     | 'shouldShowMaxButton'
@@ -65,6 +66,7 @@ export const AssetsSection = ({
   } = copies;
   const { assetsToSend, assetInputValues, selectedAccountId } = values;
   const {
+    canAddAssets = true,
     isAddAssetButtonEnabled,
     isMaxLoading,
     shouldShowMaxButton,
@@ -86,7 +88,7 @@ export const AssetsSection = ({
     <Column gap={spacing.M}>
       <Row justifyContent="space-between" alignItems="center">
         <Text.XS testID="you-will-send-label">{assetsTitle}</Text.XS>
-        {selectedAccountId !== null && (
+        {selectedAccountId !== null && canAddAssets && (
           <Button.Primary
             iconSize={20}
             label={addButtonLabel}
@@ -119,7 +121,8 @@ export const AssetsSection = ({
                 ...(asset.token.metadata?.image && {
                   img: { uri: getAssetImageUrl(asset.token.metadata.image) },
                 }),
-                fallback: asset.token.displayShortName,
+                fallback:
+                  asset.token.avatarFallback ?? asset.token.displayShortName,
               },
               isShielded,
               size: 40,

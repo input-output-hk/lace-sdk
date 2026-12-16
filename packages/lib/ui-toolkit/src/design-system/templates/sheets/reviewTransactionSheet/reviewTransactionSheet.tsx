@@ -1,24 +1,17 @@
-import type { ImageURISource } from 'react-native';
+import type { ImageURISource, ViewStyle } from 'react-native';
 
 import React from 'react';
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 
 import { spacing } from '../../../../design-tokens';
 import {
   type AssetToSend,
   type FeeEntry,
 } from '../../../../utils/sendSheetUtils';
-import {
-  Avatar,
-  Column,
-  CustomTag,
-  Divider,
-  Icon,
-  Row,
-  Text,
-} from '../../../atoms';
+import { Column, CustomTag, Divider, Icon, Row, Text } from '../../../atoms';
 import { Sheet } from '../../../organisms';
-import { getAssetImageUrl, truncateText } from '../../../util';
+import { ExpandableAddress } from '../sendDetails/expandableAddress';
+import { SendAssetRow } from '../sendDetails/sendAssetRow';
 
 import type { IconName } from '../../../atoms/icons/Icon';
 
@@ -107,7 +100,7 @@ export const ReviewTransactionTemplate = ({
       : 'negative';
 
   return (
-    <Sheet.Scroll keyboardAware>
+    <Sheet.Scroll keyboardAware style={styles.scroll}>
       <Column style={styles.container} gap={spacing.L}>
         <Row justifyContent="space-between">
           <Text.M variant="secondary" testID="review-transaction-account-label">
@@ -127,41 +120,32 @@ export const ReviewTransactionTemplate = ({
         </Row>
         {belowAccountSlot}
         <Divider />
-        <Row justifyContent="space-between">
+        <Row
+          justifyContent="space-between"
+          gap={spacing.M}
+          alignItems="flex-start">
           <Text.M variant="secondary" testID="review-transaction-sending-label">
             {sendingLabel}
           </Text.M>
-          <Column alignItems="flex-end" gap={spacing.M}>
+          <Column
+            alignItems="flex-end"
+            gap={spacing.M}
+            style={styles.assetValues}>
             {assetsToSend?.map((asset, index) => (
-              <Row
-                alignItems="center"
-                gap={spacing.S}
+              <SendAssetRow
                 key={asset.token.tokenId}
-                testID={`review-transaction-asset-${index}`}>
-                <Avatar
-                  content={{
-                    ...(asset.token.metadata?.image && {
-                      img: {
-                        uri: getAssetImageUrl(asset.token.metadata.image),
-                      },
-                    }),
-                    fallback: asset.token.displayShortName,
-                  }}
-                  size={25}
-                  shape="squared"
-                  testID={`review-transaction-asset-${index}-avatar`}
-                />
-
-                <Text.M
-                  variant="secondary"
-                  testID={`review-transaction-asset-${index}-value`}>
-                  {asset.value}
-                </Text.M>
-
-                <Text.M testID={`review-transaction-asset-${index}-short-name`}>
-                  {asset.token.displayShortName}
-                </Text.M>
-              </Row>
+                amount={asset.value}
+                name={asset.token.displayShortName}
+                image={asset.token.metadata?.image}
+                secondaryAmount
+                testID={`review-transaction-asset-${index}`}
+                testIDs={{
+                  avatar: `review-transaction-asset-${index}-avatar`,
+                  amount: `review-transaction-asset-${index}-value`,
+                  name: `review-transaction-asset-${index}-short-name`,
+                  fullName: `review-transaction-asset-${index}-full-name`,
+                }}
+              />
             ))}
           </Column>
         </Row>
@@ -187,20 +171,15 @@ export const ReviewTransactionTemplate = ({
               testID="review-transaction-recipients-address-proprietary-state"
             />
 
-            <Text.M
-              numberOfLines={1}
-              ellipsizeMode="middle"
-              testID="review-transaction-recipients-address-value">
-              {truncateText(recipientsAddressValue.value)}
-            </Text.M>
+            <ExpandableAddress
+              value={recipientsAddressValue.value}
+              testID="review-transaction-recipients-address-value"
+            />
             {!!recipientsAddressValue.resolvedValue && (
-              <Text.M
-                numberOfLines={1}
-                ellipsizeMode="middle"
-                variant="secondary"
-                testID="review-transaction-recipients-address-resolved-value">
-                {truncateText(recipientsAddressValue.resolvedValue)}
-              </Text.M>
+              <ExpandableAddress
+                value={recipientsAddressValue.resolvedValue}
+                testID="review-transaction-recipients-address-resolved-value"
+              />
             )}
           </Column>
         </Row>
@@ -236,6 +215,7 @@ export const ReviewTransactionTemplate = ({
                 {notesLabel}
               </Text.M>
               <Text.M
+                style={styles.notesValue}
                 variant="secondary"
                 testID="review-transaction-notes-value">
                 {notesValue}
@@ -318,11 +298,17 @@ export const ReviewTransactionTemplate = ({
 };
 
 const styles = StyleSheet.create({
+  // Expansion must not shift amounts when a web scrollbar becomes necessary.
+  scroll: {
+    ...Platform.select({ web: { scrollbarGutter: 'stable' } as ViewStyle }),
+  },
   container: {
     paddingHorizontal: spacing.M,
     flex: 1,
   },
   totalBreakDownLabel: { alignSelf: 'center' },
+  assetValues: { flex: 1, minWidth: 0 },
+  notesValue: { flex: 1, minWidth: 0, textAlign: 'right' },
   recipientsAddressLabel: {
     maxWidth: '50%',
   },

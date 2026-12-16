@@ -47,6 +47,7 @@ export * from './navigationHeader/navigationHeader';
 export * from './popUpWindow/popUpWindow';
 export * from './emptyFeatureMessage/emptyFeatureMessage';
 export * from './emptyStateMessage/emptyStateMessage';
+export * from './emptyStateMessage/iconEmptyState';
 export * from './lines';
 export * from './dappInfoCard/dappInfoCard';
 export * from './notificationCard/notificationCard';

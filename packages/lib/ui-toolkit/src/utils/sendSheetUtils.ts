@@ -23,6 +23,8 @@ export type Token = {
   decimals?: number;
   available?: string;
   displayShortName: string;
+  /** The avatar's text when there is no image; `displayShortName` otherwise. */
+  avatarFallback?: string;
   metadata?: {
     image?: string;
     isNft?: boolean;

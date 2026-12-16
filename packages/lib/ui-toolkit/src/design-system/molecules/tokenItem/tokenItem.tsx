@@ -27,6 +27,8 @@ export type TokenItemProps = {
   /** When true, show shielded state only on the avatar (no "Shielded" text tag). Use in lists (e.g. portfolio, assets picker). */
   shieldedOnAvatarOnly?: boolean;
   logo?: string;
+  /** The avatar's text when there is no logo; `name` otherwise. */
+  avatarFallback?: string;
   name: string;
   balance: string;
   balancePendingText?: string;
@@ -36,6 +38,8 @@ export type TokenItemProps = {
   conversion?: string;
   shielded?: boolean;
   unnamed?: boolean;
+  /** A status under the name. It is part of the row and takes no press of its own. */
+  statusTag?: { label: string; testID?: string };
   chainSymbol?: IconName;
   onPress?: () => void;
   isChecked?: boolean;
@@ -54,6 +58,7 @@ const defaultSize = 48;
 export const TokenItem = ({
   shieldedOnAvatarOnly,
   logo,
+  avatarFallback,
   name,
   balance,
   balancePendingText,
@@ -63,6 +68,7 @@ export const TokenItem = ({
   conversion,
   shielded,
   unnamed,
+  statusTag,
   chainSymbol,
   onPress,
   onRadioValueChange,
@@ -103,12 +109,12 @@ export const TokenItem = ({
       shape: 'rounded' as const,
       content: {
         ...(logo && { img: { uri: getAssetImageUrl(logo) } }),
-        fallback: name,
+        fallback: avatarFallback ?? name,
       },
       isShielded: shieldedOnAvatarOnly && shielded,
       chainSymbol,
     }),
-    [logo, name, shielded, chainSymbol, shieldedOnAvatarOnly],
+    [logo, avatarFallback, name, shielded, chainSymbol, shieldedOnAvatarOnly],
   );
 
   const { hasRate, hasConversion, rateLabel } = useMemo(() => {
@@ -185,7 +191,7 @@ export const TokenItem = ({
               )}
             </Text.XS>
           ) : !shieldedOnAvatarOnly && shielded ? (
-            <View style={styles.shieldedTagWrapper}>
+            <View style={styles.tagWrapper}>
               <CustomTag
                 size="S"
                 color="secondary"
@@ -197,6 +203,16 @@ export const TokenItem = ({
                   'midnight.tokens-page.token-list-item-customisation.shielded-pill',
                 )}
                 testID={`${testID}-shielded-tag`}
+              />
+            </View>
+          ) : statusTag ? (
+            <View style={styles.tagWrapper}>
+              <CustomTag
+                size="S"
+                color="secondary"
+                backgroundType="semiTransparent"
+                label={statusTag.label}
+                testID={statusTag.testID ?? `${testID}-status-tag`}
               />
             </View>
           ) : hasRate && rateLabel ? (
@@ -270,7 +286,7 @@ const getStyles = (
       flexShrink: 0,
       minWidth: 80,
     },
-    shieldedTagWrapper: {
+    tagWrapper: {
       alignSelf: 'flex-start',
     },
     amountContainer: {

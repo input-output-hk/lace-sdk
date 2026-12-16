@@ -18,6 +18,7 @@ import {
 } from '../../../molecules';
 import { footerHeight, useSheetSubmit } from '../../../organisms';
 import { NAME_MAX_LENGTH } from '../../../util';
+import { HardwareDerivationField } from '../../onboarding/hardwareDerivationField';
 
 import type { Theme } from '../../../../design-tokens';
 import type { IconName } from '../../../atoms';
@@ -33,6 +34,7 @@ interface DropdownItem {
 interface AddAccountSheetProps {
   description: string;
   walletLabel: string;
+  derivation?: React.ComponentProps<typeof HardwareDerivationField>;
   accountNameInputLabel: string;
   accountName: string;
   accountNameError?: string;
@@ -56,6 +58,7 @@ interface AddAccountSheetProps {
 export const AddAccountSheet = ({
   description,
   walletLabel,
+  derivation,
   accountNameInputLabel,
   accountName,
   accountNameError,
@@ -104,9 +107,13 @@ export const AddAccountSheet = ({
       style={styles.contentContainer}
       boundaryInsets={{ top: spacing.M, bottom: footerHeight.horizontal }}>
       <Column gap={spacing.M} alignItems="flex-start">
-        <Row alignItems="center" gap={spacing.S}>
+        <Row alignItems="center" gap={spacing.S} style={styles.descriptionRow}>
           <Icon name="InformationCircle" size={16} testID={`${testID}-icon`} />
-          <Text.XS testID={`${testID}-description`}>{description}</Text.XS>
+          <Text.XS
+            style={styles.descriptionText}
+            testID={`${testID}-description`}>
+            {description}
+          </Text.XS>
         </Row>
         <CustomTag
           size="S"
@@ -166,6 +173,7 @@ export const AddAccountSheet = ({
               testID={accountIndexInputTestID}
             />
           ))}
+        {derivation && <HardwareDerivationField {...derivation} />}
       </Column>
     </DropdownMenuViewport>
   );
@@ -177,6 +185,12 @@ const getStyles = (theme: Theme) =>
       padding: spacing.M,
       paddingBottom: footerHeight.horizontal,
       gap: spacing.L,
+    },
+    descriptionRow: {
+      alignSelf: 'stretch',
+    },
+    descriptionText: {
+      flex: 1,
     },
     errorMessageContainer: {
       padding: spacing.L,

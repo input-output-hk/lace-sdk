@@ -62,6 +62,8 @@ interface PortfolioCardProps {
   price?: string;
   balanceVisibilityControl?: React.ReactNode;
   onActionPress?: ActionHandlers;
+  /** Defaults to visible for existing consumers that omit action handlers. */
+  hideSendButton?: boolean;
   priceHistoryData?: LineChartData;
   currency?: string;
   onTimeRangeChange?: (range: TimeRange) => void;
@@ -109,11 +111,12 @@ const staticStyles = StyleSheet.create({
 // Action Components
 // ============================================================================
 
-interface CompactActionsProps {
+interface ActionsProps {
   handlers: ActionHandlers;
+  hideSendButton: boolean;
 }
 
-const CompactActions = memo(({ handlers }: CompactActionsProps) => {
+const CompactActions = memo(({ handlers, hideSendButton }: ActionsProps) => {
   const actions = useMemo(
     () =>
       [
@@ -122,7 +125,7 @@ const CompactActions = memo(({ handlers }: CompactActionsProps) => {
           onPress: handlers.onBuyPress,
           testID: 'portfolio-card-buy-button',
         },
-        {
+        !hideSendButton && {
           icon: SendIcon,
           onPress: handlers.onSendPress,
           testID: 'portfolio-card-send-button',
@@ -147,7 +150,7 @@ const CompactActions = memo(({ handlers }: CompactActionsProps) => {
         onPress: (() => void) | undefined;
         testID: string;
       }>,
-    [handlers],
+    [handlers, hideSendButton],
   );
 
   return (
@@ -164,8 +167,7 @@ const CompactActions = memo(({ handlers }: CompactActionsProps) => {
   );
 });
 
-interface AlternativeActionsProps {
-  handlers: ActionHandlers;
+interface AlternativeActionsProps extends ActionsProps {
   label: string;
   isUltraLight?: boolean;
   testID: string;
@@ -174,6 +176,7 @@ interface AlternativeActionsProps {
 const AlternativeActions = memo(
   ({
     handlers,
+    hideSendButton,
     label,
     isUltraLight = false,
     testID,
@@ -216,7 +219,11 @@ const AlternativeActions = memo(
             onPress: handlers.onBuyPress,
             testID: 'buy',
           },
-          { icon: SendIcon, onPress: handlers.onSendPress, testID: 'send' },
+          !hideSendButton && {
+            icon: SendIcon,
+            onPress: handlers.onSendPress,
+            testID: 'send',
+          },
           {
             icon: ReceiveIcon,
             onPress: handlers.onReceivePress,
@@ -232,7 +239,7 @@ const AlternativeActions = memo(
           onPress: (() => void) | undefined;
           testID: string;
         }>,
-      [handlers],
+      [handlers, hideSendButton],
     );
 
     return (
@@ -269,6 +276,7 @@ export const PortfolioCard = ({
   alternativeType = 'simple',
   data,
   onActionPress,
+  hideSendButton = false,
   priceHistoryData,
   price,
   balanceVisibilityControl,
@@ -414,8 +422,10 @@ export const PortfolioCard = ({
   ]);
 
   const renderCompactActions = useCallback(
-    () => <CompactActions handlers={handlers} />,
-    [handlers],
+    () => (
+      <CompactActions handlers={handlers} hideSendButton={hideSendButton} />
+    ),
+    [handlers, hideSendButton],
   );
 
   const alternativeActionsTitle = t('v2.portfolio-card.accounts');
@@ -424,12 +434,13 @@ export const PortfolioCard = ({
       <Row justifyContent="space-between">
         <AlternativeActions
           handlers={handlers}
+          hideSendButton={hideSendButton}
           label={alternativeActionsTitle}
           testID="accounts"
         />
       </Row>
     ),
-    [handlers, alternativeActionsTitle],
+    [handlers, hideSendButton, alternativeActionsTitle],
   );
 
   const ultraLightActionsTitle = t('v2.portfolio-card.manageAccounts');
@@ -437,12 +448,13 @@ export const PortfolioCard = ({
     () => (
       <AlternativeActions
         handlers={handlers}
+        hideSendButton={hideSendButton}
         label={ultraLightActionsTitle}
         isUltraLight
         testID="manage-accounts"
       />
     ),
-    [handlers, ultraLightActionsTitle],
+    [handlers, hideSendButton, ultraLightActionsTitle],
   );
 
   const renderLineChart = useCallback(

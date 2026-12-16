@@ -1,4 +1,9 @@
-import React, { useEffect } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+} from 'react';
 import { View, StyleSheet, useWindowDimensions } from 'react-native';
 import Animated, {
   useSharedValue,
@@ -7,6 +12,7 @@ import Animated, {
   withDelay,
   useAnimatedStyle,
   Easing,
+  cancelAnimation,
 } from 'react-native-reanimated';
 
 import { lightTheme } from '../../../design-tokens/theme/light';
@@ -55,25 +61,18 @@ const getSeedAngle = (): number => {
   return ((elapsed % ROTATION_DURATION_MS) / ROTATION_DURATION_MS) * 360;
 };
 
-export const Splash = ({
-  entryMode = 'animated',
-}: {
-  entryMode?: SplashEntryMode;
-}) => {
-  const { width, height } = useWindowDimensions();
+const useSplashAnimation = (entryMode: SplashEntryMode, visible: boolean) => {
   const seedAngle = entryMode === 'animated' ? getSeedAngle() : 0;
   const rotation = useSharedValue(seedAngle);
   const gradientOpacity = useSharedValue(0);
 
-  // Run exactly once on mount: the animation is seeded from the mount-time
-  // values and then self-drives. Empty deps are intentional, not an omission.
-  // `rotation`/`gradientOpacity` are stable shared-value refs, and `seedAngle`
-  // (in 'animated' mode) is time-based and recomputed every render — including
-  // it as a dependency would restart the rotation on each render. (No
-  // eslint-disable: react-hooks/exhaustive-deps is not enabled for this package.)
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!visible) return undefined;
+    const initialAngle = entryMode === 'animated' ? getSeedAngle() : 0;
+    rotation.value = initialAngle;
+    gradientOpacity.value = 0;
     const spin = withRepeat(
-      withTiming(seedAngle + 360, {
+      withTiming(initialAngle + 360, {
         duration: ROTATION_DURATION_MS,
         easing: Easing.linear,
       }),
@@ -90,7 +89,50 @@ export const Splash = ({
     } else {
       rotation.value = spin;
     }
-  }, []);
+    return () => {
+      cancelAnimation(rotation);
+      cancelAnimation(gradientOpacity);
+      // Prime the next first frame while hidden: a new native layer can paint
+      // before this effect starts its animation on the UI thread.
+      rotation.value = 0;
+      gradientOpacity.value = 0;
+    };
+  }, [entryMode, visible, rotation, gradientOpacity]);
+
+  return useMemo(
+    () => ({ entryMode, rotation, gradientOpacity }),
+    [entryMode, rotation, gradientOpacity],
+  );
+};
+
+const SplashAnimationContext = createContext<
+  ReturnType<typeof useSplashAnimation> | undefined
+>(undefined);
+
+/** Keeps splash copies in different native layers on the same animation cycle. */
+export const SplashAnimationProvider = ({
+  children,
+  entryMode,
+  visible,
+}: {
+  children: React.ReactNode;
+  entryMode: SplashEntryMode;
+  visible: boolean;
+}) => {
+  const animation = useSplashAnimation(entryMode, visible);
+  return (
+    <SplashAnimationContext.Provider value={animation}>
+      {children}
+    </SplashAnimationContext.Provider>
+  );
+};
+
+const SplashView = ({
+  animation: { entryMode, rotation, gradientOpacity },
+}: {
+  animation: ReturnType<typeof useSplashAnimation>;
+}) => {
+  const { width, height } = useWindowDimensions();
 
   const animatedRotationStyle = useAnimatedStyle(
     () => ({
@@ -100,14 +142,14 @@ export const Splash = ({
         },
       ],
     }),
-    [rotation.value],
+    [rotation],
   );
 
   const animatedGradientStyle = useAnimatedStyle(
     () => ({
       opacity: gradientOpacity.value,
     }),
-    [gradientOpacity.value],
+    [gradientOpacity],
   );
 
   // Display nothing until the dimensions are available to avoid the logo to be rendered
@@ -136,6 +178,24 @@ export const Splash = ({
         </Animated.View>
       </View>
     </View>
+  );
+};
+
+const StandaloneSplash = ({ entryMode }: { entryMode: SplashEntryMode }) => {
+  const animation = useSplashAnimation(entryMode, true);
+  return <SplashView animation={animation} />;
+};
+
+export const Splash = ({
+  entryMode = 'animated',
+}: {
+  entryMode?: SplashEntryMode;
+}) => {
+  const animation = useContext(SplashAnimationContext);
+  return animation ? (
+    <SplashView animation={animation} />
+  ) : (
+    <StandaloneSplash entryMode={entryMode} />
   );
 };
 
