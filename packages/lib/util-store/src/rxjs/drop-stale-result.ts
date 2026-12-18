@@ -10,11 +10,20 @@ import type { Observable } from 'rxjs';
  * no-op (return the state unchanged), so the result is lost rather than raised.
  *
  * This operator drops the side-effect's RESULT action (identified by its RTK matcher)
- * when the live machine status is no longer one that handles it, while passing every
- * other emitted action through untouched (e.g. an intermediate `txPhaseRequested`, or
- * an activity upsert dispatched alongside the result). It is scoped to a single result
- * type, so a genuinely misrouted event from another producer still surfaces — only this
- * producer's own stale result is suppressed.
+ * when the machine status at the moment the side-effect emits it is not one that
+ * handles it, while passing every other emitted action through untouched (e.g. an
+ * intermediate `txPhaseRequested`, or an activity upsert dispatched alongside the
+ * result). It is scoped to a single result type, so a genuinely misrouted event from
+ * another producer still surfaces — only this producer's own stale result is
+ * suppressed.
+ *
+ * The check is not a guarantee at dispatch. The store dispatches side-effect actions a
+ * timer tick after they are emitted, so the status can change between the check and the
+ * dispatch. A passed result can then reach a machine that has left the handling status
+ * (it logs and no-ops as above), or one that has left and re-entered it for a newer
+ * request (it applies the old result to that request). When the machine can re-enter a
+ * handling status while a result is in flight, also correlate the result with its
+ * request and have the handler ignore a mismatch, as send-flow does with `txBuildId`.
  *
  * Keep `handledIn` in sync with the state machine's handlers for the result event.
  *

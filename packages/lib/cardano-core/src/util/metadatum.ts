@@ -1,5 +1,7 @@
 import { InvalidArgumentError } from '@lace-lib/cardano-util';
 
+import { bytesToHex } from './misc';
+
 import type { Metadatum, MetadatumMap } from '../Cardano/types/AuxiliaryData';
 
 /**
@@ -71,8 +73,41 @@ export const jsonToMetadatum = (json: any): Metadatum => {
   }
 };
 
+/** Identifies a metadatum by its type and content, two keys of a map are the same key when their ids match. */
+const metadatumId = (metadatum: Metadatum): string => {
+  if (typeof metadatum === 'bigint') return `i${metadatum}`;
+  if (typeof metadatum === 'string') return JSON.stringify(metadatum);
+  if (ArrayBuffer.isView(metadatum)) return `h${bytesToHex(metadatum)}`;
+  if (Array.isArray(metadatum)) return `[${metadatum.map(metadatumId).join()}]`;
+  if (metadatum instanceof Map)
+    return `{${[...metadatum]
+      .map(entry => entry.map(metadatumId).join(':'))
+      .join()}}`;
+  return String(metadatum);
+};
+
+/**
+ * The entries of a metadatum map without the later entries of a repeated key, for a reader that
+ * can hold one value per key. Keys are compared by type and content: `1n` and `'1'` are different.
+ *
+ * @param map - The metadatum map to read.
+ * @returns The first entry of each key, in order.
+ */
+export const firstEntryOfEachKey = (
+  map: MetadatumMap,
+): Array<[Metadatum, Metadatum]> => {
+  const entries = new Map<string, [Metadatum, Metadatum]>();
+  for (const entry of map) {
+    const id = metadatumId(entry[0]);
+    if (!entries.has(id)) entries.set(id, entry);
+  }
+  return [...entries.values()];
+};
+
 /**
  * Converts any Metadatum object to json.
+ *
+ * A repeated key of a map keeps its first value, a json object cannot hold the others.
  *
  * @param metadatum The metadatum to be converted to json.
  * @returns The json object.
@@ -104,13 +139,12 @@ export const metadatumToJson = (metadatum: Metadatum): any => {
       } else if (ArrayBuffer.isView(metadatum)) {
         return new Uint8Array(metadatum);
       }
-      const object: Record<string, unknown> = {};
-
-      for (const [key, value] of metadatum.entries()) {
-        object[metadatumToJson(key) as string] = metadatumToJson(value);
-      }
-
-      return object;
+      return Object.fromEntries(
+        firstEntryOfEachKey(metadatum).map(([key, value]) => [
+          metadatumToJson(key) as string,
+          metadatumToJson(value) as unknown,
+        ]),
+      );
     }
   }
 };

@@ -320,6 +320,14 @@ for (const { name } of CANARY_ONLY_ENTRIES) {
   }
 }
 
+// The Midnight probe is the slowest: its wallet seals and opens about 30
+// keys with the bundled pure-JavaScript Argon2id. That takes about 15 s of CPU
+// on an idle developer machine and roughly twice that on 2 busy cores. CI
+// runners are slower again, and a cold SDK build can share its runner with
+// other tasks. The limit only stops a hung probe, so it leaves several times
+// that cost.
+const PROBE_TIMEOUT_MS = 180_000;
+
 const specifiers = Object.keys(probes);
 await withInstalledPackage('lace-sdk-node-load-', installDirectory => {
   for (const specifier of specifiers) {
@@ -333,12 +341,15 @@ await withInstalledPackage('lace-sdk-node-load-', installDirectory => {
       const run = spawnSync(process.execPath, [file], {
         cwd: installDirectory,
         encoding: 'utf8',
-        timeout: 60_000,
+        timeout: PROBE_TIMEOUT_MS,
       });
+      // A probe stopped by the limit or by a signal has no exit code.
       assert.equal(
         run.status,
         0,
-        `${file} failed to load ${specifier} in Node:\n${run.stderr}`,
+        `${file} failed to load ${specifier} in Node (${
+          run.error?.message ?? run.signal ?? `exit code ${run.status}`
+        }):\n${run.stderr}`,
       );
       assert.deepEqual(
         JSON.parse(run.stdout),

@@ -80,9 +80,11 @@ describe('isCborWithinLimits', () => {
   });
 
   it('rejects data nested far too deep in linear time', () => {
-    const start = performance.now();
+    // User CPU time leaves out the time the test waits for a CPU, so a busy
+    // machine does not count.
+    const start = process.cpuUsage();
     expect(withinDepth(nestedListCbor(20_000), 32)).toBe(false);
     expect(withinDepth(nestedListCbor(20_000), 20_000)).toBe(true);
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(process.cpuUsage(start).user / 1000).toBeLessThan(1000);
   });
 });

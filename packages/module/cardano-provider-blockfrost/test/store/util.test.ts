@@ -123,6 +123,52 @@ describe('blockfrost provider sideEffectDependencies utils', () => {
       },
     );
 
+    it('keeps the first value of a repeated byte string key in nested metadata', () => {
+      const traits = new Map<Cardano.Metadatum, Cardano.Metadatum>([
+        [new Uint8Array([0x61]), 'first'],
+        [new Uint8Array([0x61]), 'second'],
+        [new Uint8Array([0x62]), 'other'],
+      ]);
+      const result = toContractTokenMetadata({
+        ...assetInfo,
+        nftMetadata: {
+          ...assetInfo.nftMetadata,
+          otherProperties: new Map([['traits', traits]]),
+        },
+      });
+      expect(result.additionalProperties).toMatchObject({
+        traits: { a: 'first', b: 'other' },
+      });
+    });
+
+    const serializeTraits = (
+      entries: Array<[Cardano.Metadatum, Cardano.Metadatum]>,
+    ) =>
+      toContractTokenMetadata({
+        ...assetInfo,
+        nftMetadata: {
+          ...assetInfo.nftMetadata,
+          otherProperties: new Map([['traits', new Map(entries)]]),
+        },
+      }).additionalProperties?.traits as Record<string, unknown>;
+
+    it('keeps the last value of different keys with the same display name', () => {
+      expect(
+        serializeTraits([
+          [1n, 'integer'],
+          ['1', 'text'],
+        ]),
+      ).toEqual({ '1': 'text' });
+    });
+
+    it('keeps a "__proto__" key of nested metadata as an ordinary property', () => {
+      const traits = serializeTraits([
+        ['__proto__', new Map([['color', 'red']])],
+      ]);
+      expect(traits.color).toBeUndefined();
+      expect(JSON.stringify(traits)).toBe('{"__proto__":{"color":"red"}}');
+    });
+
     it('maps AssetInfo into TokenMetadata<CardanoTokenMetadata>', () => {
       expect(toContractTokenMetadata(assetInfo)).toEqual<
         TokenMetadata<CardanoTokenMetadata>

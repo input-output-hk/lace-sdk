@@ -10,8 +10,8 @@ import { PlutusList } from './PlutusList';
 /**
  * Represents a Map of Plutus data.
  *
- * It keeps repeated keys. In the core form (Cardano.PlutusMap) every entry of a repeated key
- * takes the value of the first entry, and integer keys collapse into one entry. Use
+ * It keeps repeated keys. In the core form (Cardano.PlutusMap) repeated integer keys collapse
+ * into one entry with the first value. Use getKeys and getValues to read every entry, and
  * PlutusData.toCbor and PlutusData.hash for the exact decoded bytes.
  */
 export class PlutusMap {
@@ -140,6 +140,24 @@ export class PlutusMap {
     const list = new PlutusList();
 
     for (const elem of this.#map.keys()) {
+      list.add(elem);
+    }
+
+    return list;
+  }
+
+  /**
+   * Gets all the values from the map as a plutus list, in the same order as getKeys.
+   *
+   * A key can be repeated with different values. get only finds the first one, pair this list
+   * with getKeys by index to read every entry.
+   *
+   * @returns The values of the map as a plutus list.
+   */
+  getValues(): PlutusList {
+    const list = new PlutusList();
+
+    for (const elem of this.#map.values()) {
       list.add(elem);
     }
 

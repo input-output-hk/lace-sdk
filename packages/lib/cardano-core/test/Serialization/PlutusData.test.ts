@@ -47,16 +47,44 @@ describe('PlutusData', () => {
       expect([...core.data.entries()]).toEqual([[1n, 2n]]);
     });
 
-    it('gives every entry of a repeated byte string key the first value in the core form', () => {
+    it('reads every value by position', () => {
+      const map = Serialization.PlutusData.fromCbor(cbor).asMap()!;
+      const values = map.getValues();
+      expect(values.getLength()).toBe(2);
+      expect(values.get(0).asInteger()).toBe(2n);
+      expect(values.get(1).asInteger()).toBe(3n);
+    });
+
+    it('keeps both entries when two keys are built from the same buffer', () => {
+      const bytes = new Uint8Array([1]);
+      const map = new Serialization.PlutusMap();
+      for (const value of [2n, 3n])
+        map.insert(
+          Serialization.PlutusData.newBytes(bytes),
+          Serialization.PlutusData.newInteger(value),
+        );
+      const core = Serialization.PlutusData.newMap(
+        map,
+      ).toCore() as Cardano.PlutusMap;
+      expect([...core.data.entries()]).toEqual([
+        [bytes, 2n],
+        [bytes, 3n],
+      ]);
+    });
+
+    it('keeps the value of each entry of a repeated byte string key in the core form', () => {
       const bytesKeyCbor = HexBlob('a2410102410103');
       const core = Serialization.PlutusData.fromCbor(
         bytesKeyCbor,
       ).toCore() as Cardano.PlutusMap;
-      expect([...core.data.values()]).toEqual([2n, 2n]);
+      expect([...core.data.values()]).toEqual([2n, 3n]);
       expect(core.cbor).toEqual(bytesKeyCbor);
       expect(Serialization.PlutusData.fromCore(core).toCbor()).toEqual(
         bytesKeyCbor,
       );
+      expect(
+        Serialization.PlutusData.fromCore({ data: core.data }).toCbor(),
+      ).toEqual(bytesKeyCbor);
     });
   });
 

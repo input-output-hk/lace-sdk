@@ -1,10 +1,10 @@
 import type { ImageSourcePropType } from 'react-native';
 
 import React, { useMemo } from 'react';
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet, type TextStyle } from 'react-native';
 
 import { spacing, useTheme } from '../../../../design-tokens';
-import { Divider } from '../../../atoms';
+import { Column, Divider, Text } from '../../../atoms';
 import { footerHeight, Sheet } from '../../../organisms';
 import {
   getSaturationColor,
@@ -23,6 +23,7 @@ export interface StakeDelegationSheetProps {
 
   // Pool Overview
   poolAvatarFallback: string;
+  poolId?: { label: string; value: string };
   poolName: string;
   poolTicker: string;
 
@@ -71,6 +72,7 @@ export interface StakeDelegationSheetProps {
 
 export const StakeDelegationSheet = ({
   poolAvatarFallback,
+  poolId,
   poolName,
   poolTicker,
   stakeKeyLabel,
@@ -120,6 +122,18 @@ export const StakeDelegationSheet = ({
         poolName={poolName}
         poolTicker={poolTicker}
       />
+
+      {poolId ? (
+        <Column gap={spacing.XS}>
+          <Text.XS variant="secondary">{poolId.label}</Text.XS>
+          <Text.S
+            selectable
+            style={defaultStyles.poolId}
+            testID="stake-review-pool-id">
+            {poolId.value}
+          </Text.S>
+        </Column>
+      ) : null}
 
       <Divider />
 
@@ -183,5 +197,8 @@ const styles = () =>
       gap: spacing.L,
       padding: spacing.L,
       paddingBottom: footerHeight.horizontal,
+    },
+    poolId: {
+      ...Platform.select({ web: { overflowWrap: 'anywhere' } as TextStyle }),
     },
   });

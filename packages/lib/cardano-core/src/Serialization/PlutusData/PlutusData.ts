@@ -217,9 +217,8 @@ export class PlutusData {
   /**
    * Creates a Core Tx object from the current PlutusData object.
    *
-   * In the core form of a map, every entry of a repeated key takes the value of the first entry,
-   * and integer keys collapse into one entry. Only `data` loses entries: `cbor` keeps the
-   * exact decoded bytes and fromCore uses it.
+   * In the core form of a map, repeated integer keys collapse into one entry with the first value.
+   * Only `data` loses entries: `cbor` keeps the exact decoded bytes and fromCore uses it.
    *
    * @returns The PlutusData object.
    */
@@ -243,9 +242,16 @@ export class PlutusData {
         const plutusMap = this.#map!;
         const coreMap = new Map<Cardano.PlutusData, Cardano.PlutusData>();
         const keys = plutusMap.getKeys();
+        const values = plutusMap.getValues();
         for (let i = 0; i < keys.getLength(); i++) {
-          const key = keys.get(i);
-          coreMap.set(key.toCore(), plutusMap.get(key)!.toCore());
+          let key = keys.get(i).toCore();
+          if (coreMap.has(key)) {
+            // Repeated integer keys share one core entry, it keeps the first value as get() does.
+            if (!CardanoUtil.isPlutusBoundedBytes(key)) continue;
+            // Two byte string keys can be built from the same buffer, a copy keeps both entries.
+            key = new Uint8Array(key);
+          }
+          coreMap.set(key, values.get(i).toCore());
         }
         return { cbor: this.toCbor(), data: coreMap } as Cardano.PlutusMap;
       }

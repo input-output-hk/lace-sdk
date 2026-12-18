@@ -1,4 +1,5 @@
 import { CARDANO_TOKEN_METADATA_SCHEMA_VERSION } from '@lace-contract/cardano-context';
+import { metadatum } from '@lace-lib/cardano-core';
 import { Timestamp } from '@lace-lib/util';
 
 import type { AssetInfoWithMetadataSources } from './provider/blockfrost-asset-provider';
@@ -32,10 +33,12 @@ const serializeMetadatum = ((value, stringifyComposite = false) => {
 
   if (value instanceof Map) {
     const serializedEntries = Object.fromEntries(
-      [...value.entries()].map(([key, nestedValue]) => [
-        metadatumKeyToString(key),
-        serializeMetadatum(nestedValue),
-      ]),
+      metadatum
+        .firstEntryOfEachKey(value)
+        .map(([key, nestedValue]) => [
+          metadatumKeyToString(key),
+          serializeMetadatum(nestedValue),
+        ]),
     );
     return stringifyComposite
       ? JSON.stringify(serializedEntries)

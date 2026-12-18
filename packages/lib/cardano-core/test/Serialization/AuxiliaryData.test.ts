@@ -538,13 +538,24 @@ describe('AuxiliaryData', () => {
       expect([...core.entries()]).toEqual([[1n, 2n]]);
     });
 
-    it('gives every entry of a repeated byte string key the first value in the core form', () => {
+    it('reads every value by position', () => {
+      const map = Serialization.TransactionMetadatum.fromCbor(cbor).asMap()!;
+      const values = map.getValues();
+      expect(values.getLength()).toBe(2);
+      expect(values.get(0).asInteger()).toBe(2n);
+      expect(values.get(1).asInteger()).toBe(3n);
+    });
+
+    it('keeps the value of each entry of a repeated byte string key in the core form', () => {
       const bytesKeyCbor = HexBlob('a2410102410103');
       const metadatum =
         Serialization.TransactionMetadatum.fromCbor(bytesKeyCbor);
       const core = metadatum.toCore() as Cardano.MetadatumMap;
       expect(metadatum.toCbor()).toEqual(bytesKeyCbor);
-      expect([...core.values()]).toEqual([2n, 2n]);
+      expect([...core.values()]).toEqual([2n, 3n]);
+      expect(
+        Serialization.TransactionMetadatum.fromCore(core).toCbor(),
+      ).toEqual(bytesKeyCbor);
     });
   });
 

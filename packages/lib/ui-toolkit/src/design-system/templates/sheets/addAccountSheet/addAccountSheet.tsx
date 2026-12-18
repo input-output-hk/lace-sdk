@@ -35,6 +35,7 @@ interface AddAccountSheetProps {
   description: string;
   walletLabel: string;
   derivation?: React.ComponentProps<typeof HardwareDerivationField>;
+  shouldHideAccountName?: boolean;
   accountNameInputLabel: string;
   accountName: string;
   accountNameError?: string;
@@ -59,6 +60,7 @@ export const AddAccountSheet = ({
   description,
   walletLabel,
   derivation,
+  shouldHideAccountName = false,
   accountNameInputLabel,
   accountName,
   accountNameError,
@@ -126,17 +128,19 @@ export const AddAccountSheet = ({
 
       <Divider />
       <Column gap={spacing.L}>
-        <CustomTextInput
-          animatedLabel
-          label={accountNameInputLabel}
-          testID={accountNameInputTestID}
-          onChangeText={onAccountNameChange}
-          value={accountName}
-          inputError={accountNameError}
-          editable={hasAvailableIndices}
-          maxLength={NAME_MAX_LENGTH}
-          {...submitProps}
-        />
+        {!shouldHideAccountName && (
+          <CustomTextInput
+            animatedLabel
+            label={accountNameInputLabel}
+            testID={accountNameInputTestID}
+            onChangeText={onAccountNameChange}
+            value={accountName}
+            inputError={accountNameError}
+            editable={hasAvailableIndices}
+            maxLength={NAME_MAX_LENGTH}
+            {...submitProps}
+          />
+        )}
         <RadioGroup
           options={blockchainOptions.map(blockchain => ({
             value: blockchain,

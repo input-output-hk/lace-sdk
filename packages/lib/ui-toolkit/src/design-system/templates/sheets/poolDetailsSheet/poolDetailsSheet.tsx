@@ -7,6 +7,7 @@ import {
   Column,
   Divider,
   Icon,
+  IconButton,
   Row,
   Shimmer,
   Text,
@@ -48,6 +49,8 @@ export interface PoolDetailsSheetProps {
   // Information
   informationLabel: string;
   informationText: string;
+  /** Pass null to hide the globe. Existing callers can omit the action. */
+  websiteAction?: { label: string; onPress: () => void } | null;
 
   // Pool IDs
   poolIdsLabel: string;
@@ -74,6 +77,7 @@ export const PoolDetailsSheet = ({
   statistics,
   informationLabel,
   informationText,
+  websiteAction,
   poolIdsLabel,
   poolIds,
   ownerIds,
@@ -179,7 +183,16 @@ export const PoolDetailsSheet = ({
         <Column gap={spacing.S}>
           <Row alignItems="center" justifyContent="space-between">
             <Text.M>{informationLabel}</Text.M>
-            <Icon name="Globe" size={20} />
+            {websiteAction ? (
+              <IconButton.Static
+                accessibilityLabel={websiteAction.label}
+                accessibilityRole="link"
+                icon={<Icon name="Globe" size={20} />}
+                onPress={websiteAction.onPress}
+              />
+            ) : websiteAction === undefined ? (
+              <Icon name="Globe" size={20} />
+            ) : null}
           </Row>
           <Text.XS variant="secondary">{informationText}</Text.XS>
         </Column>

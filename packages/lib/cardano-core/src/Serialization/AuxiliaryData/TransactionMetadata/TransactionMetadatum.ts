@@ -195,8 +195,8 @@ export class TransactionMetadatum {
   /**
    * Creates a Core Tx object from the current TransactionMetadatum object.
    *
-   * In the core form of a map, every entry of a repeated key takes the value of the first entry,
-   * and integer or text keys collapse into one entry. Use toCbor to keep every entry.
+   * In the core form of a map, repeated integer or text keys collapse into one entry with the
+   * first value. Use toCbor to keep every entry.
    *
    * @returns The TransactionMetadatum object.
    */
@@ -214,9 +214,11 @@ export class TransactionMetadatum {
         const metadatumMap = this.#map!;
         const coreMap = new Map<Cardano.Metadatum, Cardano.Metadatum>();
         const keys = metadatumMap.getKeys();
+        const values = metadatumMap.getValues();
         for (let i = 0; i < keys.getLength(); i++) {
-          const key = keys.get(i);
-          coreMap.set(key.toCore(), metadatumMap.get(key)!.toCore());
+          const key = keys.get(i).toCore();
+          // Repeated primitive keys share one core entry, it keeps the first value as get() does.
+          if (!coreMap.has(key)) coreMap.set(key, values.get(i).toCore());
         }
         return coreMap;
       }
