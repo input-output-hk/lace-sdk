@@ -52,6 +52,41 @@ const seed = () =>
   );
 
 describe('fee recovery account lifecycle', () => {
+  it('accepts host counts only for a running request and stores no duplicate fee cache', () => {
+    const supported = reducer(
+      undefined,
+      actions.hostFeeRecoverySupportChanged(true),
+    );
+    const request = {
+      accountId: first,
+      requestId: 'one',
+      networkId: 'preview',
+      indexerAddress: 'indexer',
+    } as const;
+    const running = reducer(supported, actions.requestMissingFees(request));
+    const complete = {
+      accountId: first,
+      requestId: 'one',
+      checked: 3,
+      recovered: 1,
+      status: 'complete',
+    } as const;
+    expect(
+      reducer(
+        running,
+        actions.hostFeeRecoveryProgress({ ...complete, requestId: 'old' }),
+      ),
+    ).toBe(running);
+    const result = reducer(running, actions.hostFeeRecoveryProgress(complete));
+    expect(result.jobs[first]).toMatchObject(complete);
+    expect(result.feesByAccount).toEqual({});
+    expect(
+      reducer(
+        result,
+        actions.hostFeeRecoveryProgress({ ...complete, status: 'running' }),
+      ),
+    ).toBe(result);
+  });
   it.each([
     {
       label: 'account',

@@ -1,10 +1,10 @@
 Lace public source snapshot
 ===========================
 
-release-tag:         @laceio/sdk@0.2.0-canary.16
+release-tag:         @laceio/sdk@0.2.0-canary.17
 source-repo:         input-output-hk/lace-platform (private)
-source-commit:       fb16b4062179ab7a5e487c18a09839df1f4a1e4e
-snapshot-utc:        2026-12-18T04:04:15.212Z
+source-commit:       88272aa716dc77e23aadfd6e11c01bf12f6e37d1
+snapshot-utc:        2026-12-24T03:59:27.398Z
 
 allowlist-sha256:    f116671e361a6856131ab9a752b162a917cec44640950d2cf394f1ffb9167c3e
 excludelist-sha256:  0b25ad5695856971d04851a91dda85aeec13b00ac0600b1a7adc47af07b0ceec

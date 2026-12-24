@@ -9,6 +9,8 @@ import {
 } from '../../ur-transport';
 import { serializeExtendedPublicKey, XPUB_VERSION_MAINNET } from '../crypto';
 
+import { InvalidAccountOriginError } from './errors';
+
 import type { CborReader } from '../../ur-transport';
 
 /** IANA and legacy CBOR tag numbers for BC-UR crypto-hdkey. */
@@ -249,7 +251,9 @@ export const decodeHdKeyMap = (reader: CborReader): DecodedHdKey => {
     throw new Error('crypto-hdkey chain-code must be 32 bytes');
   }
   if (origin === undefined) {
-    throw new Error('crypto-hdkey is missing an origin keypath');
+    throw new InvalidAccountOriginError(
+      'crypto-hdkey is missing an origin keypath',
+    );
   }
   if (origin.sourceFingerprint === undefined) {
     throw new Error('crypto-hdkey origin is missing a source-fingerprint');
@@ -262,7 +266,9 @@ export const decodeHdKeyMap = (reader: CborReader): DecodedHdKey => {
     coinTypeComponent === undefined ||
     accountComponent === undefined
   ) {
-    throw new Error('crypto-hdkey origin must have at least 3 components');
+    throw new InvalidAccountOriginError(
+      'crypto-hdkey origin must have at least 3 components',
+    );
   }
   const purpose = purposeComponent.index;
   const coinType = coinTypeComponent.index;

@@ -2,6 +2,17 @@
 export const WRONG_SCRIPT_TYPE_CODE = 'SEED_SIGNER_WRONG_SCRIPT_TYPE';
 /** Stable error code for a multisig descriptor, which is unsupported. */
 export const MULTISIG_NOT_SUPPORTED_CODE = 'SEED_SIGNER_MULTISIG_NOT_SUPPORTED';
+export const INVALID_ACCOUNT_ORIGIN_CODE = 'BITCOIN_INVALID_ACCOUNT_ORIGIN';
+
+/** A missing or non-account path requires a new export, not another scan of the same QR. */
+export class InvalidAccountOriginError extends Error {
+  public readonly code = INVALID_ACCOUNT_ORIGIN_CODE;
+
+  public constructor(message: string) {
+    super(message);
+    this.name = INVALID_ACCOUNT_ORIGIN_CODE;
+  }
+}
 
 /**
  * Thrown when an exported account is not single-sig native-segwit (BIP-84). The

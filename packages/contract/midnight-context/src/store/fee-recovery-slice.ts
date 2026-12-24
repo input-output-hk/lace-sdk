@@ -27,6 +27,30 @@ export const feeRecoverySlice = createSlice({
   name: 'midnightFeeRecovery',
   initialState: feeRecoveryInitialState,
   reducers: {
+    hostFeeRecoverySupportChanged: (
+      state,
+      { payload }: PayloadAction<boolean>,
+    ) => {
+      state.supported = payload;
+    },
+    hostFeeRecoveryProgress: (
+      state,
+      {
+        payload,
+      }: PayloadAction<
+        Pick<
+          FeeRecoveryJob,
+          'accountId' | 'checked' | 'recovered' | 'requestId' | 'status'
+        >
+      >,
+    ) => {
+      const job = state.jobs[payload.accountId];
+      if (job?.requestId !== payload.requestId || job.status !== 'running')
+        return;
+      job.checked = payload.checked;
+      job.recovered = payload.recovered;
+      job.status = payload.status;
+    },
     requestMissingFees: (
       state,
       { payload }: PayloadAction<FeeRecoveryRequest>,

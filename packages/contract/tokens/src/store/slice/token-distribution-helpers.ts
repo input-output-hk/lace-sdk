@@ -144,11 +144,6 @@ export const formatTokenTotals = ({
   const decimals = metadata?.decimals ?? 0;
   const displayDecimalPlaces = metadata?.displayDecimalPlaces;
   const displayShortName = metadata?.ticker ?? tokenId;
-  const formattingDecimals = displayDecimalPlaces ?? decimals;
-
-  // Format the total with the appropriate decimal places
-  const totalNumber = Number(totalBigInt);
-  const formattedCoinQuantity = totalNumber.toFixed(formattingDecimals);
 
   // TODO: Integrate market data provider to get the formatted total balance
   const formattedTotalBalance = '';
@@ -162,7 +157,6 @@ export const formatTokenTotals = ({
     decimals,
     displayDecimalPlaces,
     displayShortName,
-    formattedCoinQuantity,
     formattedTotalBalance,
     estimatedPrice,
   };

@@ -34,7 +34,6 @@ export interface TokenTotalBalance {
   decimals: number;
   displayDecimalPlaces?: number;
   displayShortName: string;
-  formattedCoinQuantity: string;
   formattedTotalBalance: string;
   estimatedPrice: string;
 }

@@ -44,6 +44,7 @@ export type GovernanceCardProps = {
   drepAvatarUri?: string;
   /** Pre-formatted DRep voting power, e.g. "₳ 445,219.15". */
   drepVotingPower?: string;
+  ctaLabelOverride?: string;
   onDelegate?: () => void;
   onAddFunds?: () => void;
   onUpdateDelegation?: () => void;
@@ -68,6 +69,7 @@ export const GovernanceCard = ({
   drepDisplayId,
   drepAvatarUri,
   drepVotingPower,
+  ctaLabelOverride,
   onDelegate,
   onAddFunds,
   onUpdateDelegation,
@@ -160,7 +162,7 @@ export const GovernanceCard = ({
             label={
               isDelegationDisabled
                 ? t('v2.generic.staking.card.coming-soon')
-                : t('v2.governance.card.button.delegate')
+                : ctaLabelOverride ?? t('v2.governance.card.button.delegate')
             }
             size="large"
             disabled={isDelegationDisabled}

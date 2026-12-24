@@ -60,5 +60,6 @@ export {
 export { TransactionLifecycleServiceImpl } from '@midnightntwrk/wallet-sdk/capabilities/transactionLifecycle';
 export {
   classifySubmissionFailure,
+  makeDefaultSubmissionService,
   SubmissionFailure,
 } from '@midnightntwrk/wallet-sdk/capabilities/submission';

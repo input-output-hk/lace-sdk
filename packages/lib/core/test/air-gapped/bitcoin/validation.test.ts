@@ -10,6 +10,7 @@ import {
   assertSingleSigNativeSegwit,
   decodeCryptoAccount,
   decodeCryptoHdKey,
+  InvalidAccountOriginError,
   MULTISIG_NOT_SUPPORTED_CODE,
   MultisigNotSupportedError,
   WRONG_SCRIPT_TYPE_CODE,
@@ -46,6 +47,31 @@ const baseFixture = (purpose: number): HdKeyFixture => ({
   ],
   sourceFingerprint: 0x73_c5_da_0a,
   depth: 3,
+});
+
+describe('decodeCryptoHdKey account origin', () => {
+  it('distinguishes a missing origin from unreadable CBOR', () => {
+    const writer = new CborWriter();
+    writer.writeMapHeader(2);
+    writer.writeUint(3);
+    writer.writeBytes(PUBLIC_KEY);
+    writer.writeUint(4);
+    writer.writeBytes(CHAIN_CODE);
+
+    expect(() => decodeCryptoHdKey(writer.toBytes())).toThrow(
+      InvalidAccountOriginError,
+    );
+  });
+
+  it('identifies an origin that stops before the account component', () => {
+    const fixture = baseFixture(84);
+    const cbor = buildHdKeyCbor({
+      ...fixture,
+      components: fixture.components.slice(0, 2),
+      depth: 2,
+    });
+    expect(() => decodeCryptoHdKey(cbor)).toThrow(InvalidAccountOriginError);
+  });
 });
 
 describe('assertSingleSigNativeSegwit', () => {

@@ -42,6 +42,35 @@ vi.mock('../../../src/design-system', () => ({
 }));
 
 describe('GlobalToast', () => {
+  it('honors an explicit ten-second duration without changing the default timer', () => {
+    vi.useFakeTimers();
+    const onHide = vi.fn();
+    let renderer: ReactTestRenderer | undefined;
+    try {
+      act(() => {
+        renderer = create(
+          <GlobalToast
+            toast={{ text: 'probe', duration: 10 }}
+            onHide={onHide}
+          />,
+        );
+      });
+      act(() => {
+        vi.advanceTimersByTime(10_599);
+      });
+      expect(onHide).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(onHide).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => {
+        renderer?.unmount();
+      });
+      vi.useRealTimers();
+    }
+  });
+
   it('passes onHide to FloatingOverlay as onTouchThrough', () => {
     const onHide = vi.fn();
     let renderer: ReactTestRenderer | undefined;
@@ -108,7 +137,11 @@ describe('GlobalToast', () => {
       expect(onHide).not.toHaveBeenCalled();
 
       act(() => {
-        vi.advanceTimersByTime(3600);
+        vi.advanceTimersByTime(3599);
+      });
+      expect(onHide).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(1);
       });
       expect(onHide).toHaveBeenCalledTimes(1);
     } finally {
